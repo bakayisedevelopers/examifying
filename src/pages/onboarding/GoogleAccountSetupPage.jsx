@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Logo } from '../../components/common/Logo';
+import { SiteFooter } from '../../components/common/SiteFooter';
 import { useAuth } from '../../hooks/useAuth';
 import { useOperationStatus } from '../../hooks/useOperationStatus';
 import { REGIONS, ROLES, SOUTH_AFRICAN_GRADES } from '../../lib/constants';
@@ -59,8 +60,9 @@ export const GoogleAccountSetupPage = ({ role }) => {
   };
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-2xl items-center justify-center px-4 py-12 lg:px-6">
-      <form onSubmit={handleSubmit} className="panel grid w-full gap-5 border border-slate-800 bg-slate-900/90 p-6 shadow-2xl sm:p-8 md:grid-cols-2">
+    <main className="mx-auto flex min-h-screen max-w-2xl flex-col justify-between gap-8 px-4 py-12 lg:px-6">
+      <div className="flex flex-1 items-center justify-center">
+        <form onSubmit={handleSubmit} className="panel grid w-full gap-5 border border-slate-800 bg-slate-900/90 p-6 shadow-2xl sm:p-8 md:grid-cols-2">
         <header className="md:col-span-2">
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-lime-400">One more step</p>
           <h1 className="mt-2 text-2xl font-bold text-white sm:text-3xl">Finish setting up your {isStudent ? 'student' : isTeacher ? 'teacher' : 'tutor'} account</h1>
@@ -112,6 +114,8 @@ export const GoogleAccountSetupPage = ({ role }) => {
           {saving ? 'Saving…' : 'Save and continue'}
         </button>
       </form>
+      </div>
+      <SiteFooter compact />
     </main>
   );
 };

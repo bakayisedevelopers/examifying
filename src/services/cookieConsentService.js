@@ -3,6 +3,7 @@ import { db, isFirebaseConfigured } from '../firebase/config';
 
 export const COOKIE_CONSENT_VERSION = '1';
 export const COOKIE_CONSENT_STORAGE_KEY = 'examifying.cookie-consent';
+export const OPEN_COOKIE_PREFERENCES_EVENT = 'examifying:open-cookie-preferences';
 
 const validChoices = new Set(['accept-all', 'necessary-only']);
 

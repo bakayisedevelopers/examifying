@@ -4,14 +4,13 @@ import { useAuth } from '../../hooks/useAuth';
 import { useOperationStatus } from '../../hooks/useOperationStatus';
 import { isFirebaseConfigured } from '../../firebase/config';
 import {
+  OPEN_COOKIE_PREFERENCES_EVENT,
   createCookieConsent,
   getAccountCookieConsent,
   readLocalCookieConsent,
   saveAccountCookieConsent,
   writeLocalCookieConsent,
 } from '../../services/cookieConsentService';
-
-const openedPreferencesEvent = 'examifying:open-cookie-preferences';
 
 const timestamp = (consent) => consent?.updatedAt ? Date.parse(consent.updatedAt) : 0;
 
@@ -25,8 +24,8 @@ export const CookieConsentManager = () => {
 
   useEffect(() => {
     const openPreferences = () => setPreferencesOpen(true);
-    window.addEventListener(openedPreferencesEvent, openPreferences);
-    return () => window.removeEventListener(openedPreferencesEvent, openPreferences);
+    window.addEventListener(OPEN_COOKIE_PREFERENCES_EVENT, openPreferences);
+    return () => window.removeEventListener(OPEN_COOKIE_PREFERENCES_EVENT, openPreferences);
   }, []);
 
   useEffect(() => {
@@ -123,18 +122,10 @@ export const CookieConsentManager = () => {
             </div>
           </div>
         </section>
-      ) : consentReady ? (
-        <button
-          type="button"
-          onClick={() => setPreferencesOpen(true)}
-          className="fixed bottom-3 right-3 z-[70] rounded-full border border-slate-700 bg-slate-950/90 px-3 py-2 text-[11px] font-semibold text-slate-300 shadow-lg backdrop-blur transition hover:border-lime-400/50 hover:text-lime-200 sm:bottom-4 sm:right-4"
-        >
-          Cookie Preferences
-        </button>
       ) : null}
 
       {syncMessage ? (
-        <p role="status" className="fixed bottom-14 right-3 z-[71] max-w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 shadow-lg sm:bottom-16 sm:right-4">
+        <p role="status" className="fixed bottom-3 right-3 z-[71] max-w-[min(24rem,calc(100vw-1.5rem))] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300 shadow-lg sm:bottom-4 sm:right-4">
           {syncMessage}
         </p>
       ) : null}

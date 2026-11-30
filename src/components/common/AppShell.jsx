@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, BookOpen, CreditCard, LogOut, Users, Menu, X, ChevronLeft, GraduationCap, Tag, ListChecks } from 'lucide-react';
 import { Logo } from './Logo';
+import { SiteFooter } from './SiteFooter';
 import { ROLES } from '../../lib/constants';
 import { useAuth } from '../../hooks/useAuth';
 import { useStudentSubscriptionState } from '../../hooks/useStudentSubscriptionState';
@@ -257,6 +258,7 @@ export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobi
             </div>
           </header>
           {children}
+          <SiteFooter compact />
         </main>
       </div>
     </div>

@@ -17,6 +17,7 @@ import {
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { SubscriptionPlanSelector } from '../components/billing/SubscriptionPlanSelector';
+import { CookiePreferencesButton } from '../components/privacy/CookiePreferencesButton';
 
 import heroMathsImg from '../assets/images/hero_maths_learning_1790782334325.jpg';
 import dailyExerciseImg from '../assets/images/feature_daily_exercise_1790782345431.jpg';
@@ -539,7 +540,10 @@ export const LandingPage = () => {
         <div className="relative border-t border-white/10 py-5 text-center text-xs text-slate-500">
           <div className="mx-auto max-w-7xl px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
             <span>© {new Date().getFullYear()} Examifying. All rights reserved.</span>
-            <span className="text-slate-400">70 - 20 - 10 Mathematics Learning</span>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <CookiePreferencesButton className="text-xs text-slate-400 transition hover:text-lime-300" />
+              <span className="text-slate-400">70 - 20 - 10 Mathematics Learning</span>
+            </div>
           </div>
         </div>
       </footer>

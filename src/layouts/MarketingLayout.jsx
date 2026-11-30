@@ -1,5 +1,6 @@
 import { Link, Outlet, useLocation } from 'react-router-dom';
 import { Logo } from '../components/common/Logo';
+import { SiteFooter } from '../components/common/SiteFooter';
 import { useAuth } from '../hooks/useAuth';
 import { getPortal, getPortalForProfile, getPortalSiteUrl, getSignupPathForPortal } from '../utils/portal';
 
@@ -18,8 +19,10 @@ export const MarketingLayout = () => {
     ? (getPortalForProfile(profile) === 'teacher' ? '/teacher' : `/${profile.role}`)
     : '/';
   
+  const hasDedicatedLandingFooter = portal === 'student' && location.pathname === '/';
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 selection:bg-lime-400 selection:text-slate-950">
+    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100 selection:bg-lime-400 selection:text-slate-950">
       <header className="sticky top-0 z-30 border-b border-lime-500/20 bg-slate-950/90 shadow-[0_4px_25px_rgba(0,0,0,0.6)] backdrop-blur">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 py-3 sm:flex-nowrap sm:py-4 lg:px-6">
           <Link to={homePath} className="inline-flex items-center group">
@@ -49,7 +52,10 @@ export const MarketingLayout = () => {
           </div>
         </div>
       </header>
-      <Outlet />
+      <div className="flex-1">
+        <Outlet />
+      </div>
+      {hasDedicatedLandingFooter ? null : <SiteFooter />}
     </div>
   );
 };

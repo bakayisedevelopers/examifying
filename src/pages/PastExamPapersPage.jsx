@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, FileText, Folder, HardDriveDownload, ListChe
 import { Link, useLocation } from 'react-router-dom';
 import { AppShell } from '../components/common/AppShell';
 import { Logo } from '../components/common/Logo';
+import { SiteFooter } from '../components/common/SiteFooter';
 import { LoadingState } from '../components/common/LoadingState';
 import { SectionHeader } from '../components/common/SectionHeader';
 import { useStudentWorkspaceProfile } from '../hooks/useStudentWorkspaceProfile';
@@ -314,7 +315,7 @@ const getPaperSearchText = (paper) => [
 ].filter(Boolean).join(' ').toLowerCase();
 
 const PublicPaperShell = ({ children }) => (
-  <div className="min-h-screen bg-slate-950 text-slate-100">
+  <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
     <header className="sticky top-0 z-30 border-b border-lime-500/20 bg-slate-950/90 shadow-[0_4px_25px_rgba(0,0,0,0.4)] backdrop-blur">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <Link to="/" aria-label="Examifying home" className="rounded-xl transition hover:opacity-90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-lime-300">
@@ -326,7 +327,8 @@ const PublicPaperShell = ({ children }) => (
         </div>
       </div>
     </header>
-    <main className="mx-auto max-w-7xl space-y-6 px-4 py-7 sm:px-6 sm:py-9">{children}</main>
+    <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-7 sm:px-6 sm:py-9">{children}</main>
+    <SiteFooter />
   </div>
 );
 

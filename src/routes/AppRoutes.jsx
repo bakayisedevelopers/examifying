@@ -67,11 +67,6 @@ export const AppRoutes = () => {
         : location.pathname.startsWith('/parent') ? '/parent'
           : location.pathname.startsWith('/admin') ? '/admin' : '/';
 
-  if (new URLSearchParams(location.search).get('bakayiseAccountAction') === 'link'
-    && location.pathname !== '/login') {
-    return <Navigate to={`/login${location.search}`} replace />;
-  }
-
   return (
     <AppRouteErrorBoundary key={location.pathname} onGoHome={() => navigate(homePath)}>
       <Suspense fallback={<ExamifyingLoader />}>

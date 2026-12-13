@@ -19,7 +19,7 @@ import { LEGAL_POLICY_VERSION } from '../lib/legalPolicyVersion';
 import { trackFirestoreRead } from './performanceTelemetry';
 import { redeemManagedStudentInvite as redeemManagedStudentInviteToken } from './parentFamilyService';
 import { getPortal, getPortalConfig } from '../utils/portal';
-import { exchangeProductSignIn, isBakayiseBrokerConfigured, startProductLink } from './bakayiseAccountService';
+import { autoConnectBakayiseIdentity, exchangeProductSignIn, isBakayiseBrokerConfigured, signOutBakayiseAccount } from './bakayiseAccountService';
 
 const provider = isFirebaseConfigured ? new GoogleAuthProvider() : null;
 provider?.addScope('email');
@@ -34,7 +34,7 @@ const createRandomState = () => {
   return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
 };
 
-export const beginBakayiseSignIn = ({ role = '', returnTo = '' } = {}) => {
+export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin' } = {}) => {
   if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
   if (!isBakayiseBrokerConfigured) throw new Error('Bakayise sign-in is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   const state = createRandomState();
@@ -42,20 +42,8 @@ export const beginBakayiseSignIn = ({ role = '', returnTo = '' } = {}) => {
   const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
   accountUrl.searchParams.set('product', BAKAYISE_PRODUCT_ID);
   accountUrl.searchParams.set('state', state);
-  window.location.assign(accountUrl.toString());
-};
-
-export const beginBakayiseLink = async () => {
-  const currentUser = auth?.currentUser;
-  if (!currentUser) throw new Error('Sign in to your existing Examifying account before linking Bakayise.');
-  const currentUserId = currentUser.uid;
-  const legacyIdToken = await currentUser.getIdToken(true);
-  const linkResult = await startProductLink(legacyIdToken);
-  const linkCode = linkResult?.linkCode;
-  if (auth.currentUser?.uid !== currentUserId) throw new Error('Your Examifying account changed during linking. Sign in again and retry.');
-  if (typeof linkCode !== 'string' || !linkCode) throw new Error('Bakayise could not start the account link. No Examifying data was changed.');
-  const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
-  accountUrl.hash = new URLSearchParams({ linkCode }).toString();
+  accountUrl.searchParams.set('origin', window.location.origin);
+  accountUrl.searchParams.set('intent', intent === 'signup' ? 'signup' : 'signin');
   window.location.assign(accountUrl.toString());
 };
 
@@ -85,7 +73,8 @@ export const consumeBakayiseCallback = async () => {
   if (!stateMatches) throw new Error('Bakayise sign-in could not be verified. Start again from Examifying.');
   if (!code) throw new Error('Bakayise did not return a sign-in code. Start again from Examifying.');
 
-  const exchangeResult = await exchangeProductSignIn(code);
+  const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
+  const exchangeResult = await exchangeProductSignIn(code, existingProductIdToken);
   if (typeof exchangeResult?.customToken !== 'string' || !exchangeResult.customToken) {
     throw new Error('Bakayise did not return an Examifying sign-in token. Start again or contact support.');
   }
@@ -107,7 +96,8 @@ export const loginWithEmail = async ({ email, password }) => {
     await signOut(auth);
     throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
   }
-  return { user: credential.user, profile };
+  const bakayiseConnection = await autoConnectBakayiseIdentity({ user: credential.user, email, password });
+  return { user: credential.user, profile, bakayiseConnection };
 };
 
 export const registerWithEmail = async ({ fullName, email, password, role, extraProfile = {}, legalAcceptance }) => {
@@ -162,7 +152,8 @@ export const registerWithEmail = async ({ fullName, email, password, role, extra
       if (!functions) throw new Error('Firebase Functions are not configured. Tutor WhatsApp setup is temporarily unavailable.');
       await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: tutorWhatsAppNumber });
     }
-    return { user: credential.user, profile };
+    const bakayiseConnection = await autoConnectBakayiseIdentity({ user: credential.user, email, password });
+    return { user: credential.user, profile, bakayiseConnection };
   } catch (error) {
     try {
       await deleteUser(credential.user);
@@ -226,7 +217,11 @@ export const registerWithGoogle = async ({ role, marketingEmailOptIn = false } =
     const profileSnapshot = await firebaseGetDoc(profileRef);
     const profile = profileSnapshot.exists() ? profileSnapshot.data() : null;
     if (!profile) throw new Error('Your Google account was signed in, but its Examify profile could not be loaded. Please try again.');
-    return { user: credential.user, profile, created };
+    const bakayiseConnection = await autoConnectBakayiseIdentity({
+      user: credential.user,
+      googleCredential: GoogleAuthProvider.credentialFromResult(credential),
+    });
+    return { user: credential.user, profile, created, bakayiseConnection };
   } catch (error) {
     try {
       await signOut(auth);
@@ -330,7 +325,11 @@ export const signInWithGoogle = async () => {
     await signOut(auth);
     throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
   }
-  return { user: credential.user, profile };
+  const bakayiseConnection = await autoConnectBakayiseIdentity({
+    user: credential.user,
+    googleCredential: GoogleAuthProvider.credentialFromResult(credential),
+  });
+  return { user: credential.user, profile, bakayiseConnection };
 };
 
 export const completeManagedStudentInvite = async ({ token, email, password, displayName, marketingEmailOptIn = false }) => {
@@ -351,7 +350,12 @@ export const completeManagedStudentInvite = async ({ token, email, password, dis
     await signOut(auth);
     throw new Error('The student account was created, but its profile could not be loaded. Sign in with the chosen email to continue.');
   }
-  return { user: credential.user, profile };
+  const bakayiseConnection = await autoConnectBakayiseIdentity({
+    user: credential.user,
+    email: invitation.email || email.trim(),
+    password,
+  });
+  return { user: credential.user, profile, bakayiseConnection };
 };
 
 export const completeAccountSetup = async ({ uid, displayName, grade, province, school, whatsappNumber } = {}) => {
@@ -419,6 +423,7 @@ export const getUserProfile = async (uid) => {
 export const logout = async () => {
   if (!isFirebaseConfigured) return true;
   await signOut(auth);
+  await signOutBakayiseAccount();
   return true;
 };
 

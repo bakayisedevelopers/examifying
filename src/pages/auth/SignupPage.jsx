@@ -241,7 +241,7 @@ export const SignupPage = () => {
     try {
       const params = new URLSearchParams(location.search);
       params.set('role', form.role);
-      await beginBakayiseSignIn({ role: form.role, returnTo: `${location.pathname}?${params.toString()}` });
+      await beginBakayiseSignIn({ role: form.role, returnTo: `${location.pathname}?${params.toString()}`, intent: 'signup' });
     } catch (error) {
       setStatus(error?.message || 'Bakayise sign-up could not be started.');
       setCreating(false);
@@ -357,7 +357,6 @@ export const SignupPage = () => {
             />
             <span>Email me occasional discount offers and product updates. This is optional and off by default; your choice is saved when you sign up and can be changed later in Settings. Essential account and payment emails are separate.</span>
           </label>
-          <Link to="/login?bakayiseAccountAction=link" className="block rounded-xl border border-lime-400/30 bg-lime-400/5 p-3 text-sm font-semibold text-lime-200 hover:bg-lime-400/10">I already have an Examifying account — link it before creating another</Link>
           <p className="text-xs leading-5 text-slate-400">
             By creating an account with email, Google, or Bakayise, you agree to Examifying{' '}
             <Link to="/policies#terms" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Terms of Use</Link>,{' '}

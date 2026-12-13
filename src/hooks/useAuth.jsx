@@ -11,7 +11,6 @@ import {
   registerWithEmail,
   signInWithGoogle,
   beginBakayiseSignIn,
-  beginBakayiseLink,
   consumeBakayiseCallback,
   getBakayiseIdentity,
   completeBakayiseSignup,
@@ -118,7 +117,6 @@ export const AuthProvider = ({ children }) => {
       return { ...result, profile: resolvedProfile };
     },
     beginBakayiseSignIn,
-    beginBakayiseLink,
     completeBakayiseCallback: async () => {
       const result = await consumeBakayiseCallback();
       queryClient.clear();

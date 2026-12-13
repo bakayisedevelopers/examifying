@@ -69,6 +69,13 @@ export const BakayiseCallbackPage = () => {
         return;
       }
 
+      if (result.intent?.intent !== 'signup') {
+        await logout();
+        setMessage('');
+        setError('This Bakayise identity is not connected to an Examifying account. Sign in with your existing Examifying account, or start sign-up explicitly from the correct Examifying portal.');
+        return;
+      }
+
       if (portal === 'admin') {
         await logout();
         setMessage('');

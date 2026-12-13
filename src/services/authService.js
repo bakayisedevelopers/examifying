@@ -38,12 +38,13 @@ export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin
   if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
   if (!isBakayiseBrokerConfigured) throw new Error('Bakayise sign-in is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   const state = createRandomState();
-  sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo, createdAt: Date.now() }));
+  const flowIntent = intent === 'signup' ? 'signup' : 'signin';
+  sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo, intent: flowIntent, createdAt: Date.now() }));
   const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
   accountUrl.searchParams.set('product', BAKAYISE_PRODUCT_ID);
   accountUrl.searchParams.set('state', state);
   accountUrl.searchParams.set('origin', window.location.origin);
-  accountUrl.searchParams.set('intent', intent === 'signup' ? 'signup' : 'signin');
+  accountUrl.searchParams.set('intent', flowIntent);
   window.location.assign(accountUrl.toString());
 };
 

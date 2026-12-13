@@ -22,7 +22,7 @@ A failed connection does not block Examifying login or create access. If the cen
 
 ## Bakayise sign-in from Examifying
 
-Each surface redirects to `https://bakayise.com/account` with product ID `bakayise-examifying`, a random state, its own origin, and a sign-in or sign-up intent. An unmapped sign-in must not create a new Examifying identity; the existing product session must be verified or the user must explicitly choose sign-up. The callback checks the state, exchanges the one-use code, and signs into the existing Examifying Firebase project with a custom token. When the browser already has an Examifying user, its product ID token is passed to the exchange so the server can preserve that UID after checking the product token and email. Each portal then enforces its own profile, role, parent/child, and onboarding checks. Central claims do not grant those permissions.
+Each surface redirects to `https://bakayise.com/account` with product ID `bakayise-examifying`, a random state, its own origin, and a sign-in or sign-up intent. The intent is stored with the state and checked after the callback. An unmapped sign-in is not routed to product signup; only an explicit sign-up intent can create the role-specific Examifying profile. The callback checks state before exchanging the one-use code and refreshes any current Examifying ID token for the exchange. The central broker must reject an unmapped sign-in without issuing a token that creates a new Examifying Auth UID. When the browser already has an Examifying user, its fresh product ID token is passed to the exchange so the server can preserve that UID. Each portal then enforces its own profile, role, parent/child, and onboarding checks. Central claims do not grant those permissions.
 
 ## Central deployment setup still needed
 
@@ -32,6 +32,8 @@ Each surface redirects to `https://bakayise.com/account` with product ID `bakayi
 - Configure the central Functions runtime's cross-project token-signing permission on the Examifying signer.
 
 Until these values and permissions are in place, the central callback exchange may report that the integration is not configured. Local Examifying email/password and Google sign-in remain available.
+
+Verified against the live central project on 2026-12-13: the `productIntegrations/bakayise-examifying` document was not found in the default Firestore database. The central `linkAuthenticatedProductAccount` and `exchangeProductSignIn` callables are deployed, but the central Functions runtime service account has no `roles/iam.serviceAccountTokenCreator` binding on any Examifying service account. Full Bakayise-to-Examifying SSO remains blocked until the product integration document and cross-project signer IAM grant are configured.
 
 ## Local build variables
 

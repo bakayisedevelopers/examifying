@@ -30,6 +30,7 @@ export {
 } from './parentFamilyFlow.js';
 
 export {
+  createManagedStudentProfile,
   createManagedStudentInvite,
   redeemManagedStudentInvite,
 } from './managedStudentAccounts.js';
@@ -53,6 +54,9 @@ export {
 export {
   assignStudentToTutor,
   manageStaffStudentAccess,
+  listEligibleStaffForAccess,
+  listStudentStaffAccess,
+  getAssignedTutorProfile,
   updateStudentSubjects,
   assignStudentToParent,
   changeStudentGrade,

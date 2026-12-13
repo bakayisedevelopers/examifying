@@ -10,6 +10,11 @@ import {
   registerWithGoogle as createGoogleAccount,
   registerWithEmail,
   signInWithGoogle,
+  beginBakayiseSignIn,
+  beginBakayiseLink,
+  consumeBakayiseCallback,
+  getBakayiseIdentity,
+  completeBakayiseSignup,
   updateStudentOnboarding,
 } from '../services/authService';
 import { mockUsers } from '../data/mockData';
@@ -20,7 +25,7 @@ import { queryClient } from '../lib/queryClient';
 const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
-  const [state, setState] = useState({ user: null, profile: null, loading: true, error: null });
+  const [state, setState] = useState({ user: null, profile: null, loading: true, error: null, bakayiseIdentity: null });
   const lastAuthUid = useRef(null);
 
   const resolveOnboardingProfile = async (profile) => {
@@ -60,24 +65,27 @@ export const AuthProvider = ({ children }) => {
       lastAuthUid.current = nextUid;
 
       if (!firebaseUser) {
-        setState({ user: null, profile: null, loading: false, error: null });
+        setState((current) => ({ ...current, user: null, profile: null, bakayiseIdentity: null, loading: false, error: null }));
         return;
       }
 
       try {
-        const profile = await getUserProfile(firebaseUser.uid);
+        const [profile, bakayiseIdentity] = await Promise.all([
+          getUserProfile(firebaseUser.uid),
+          getBakayiseIdentity(firebaseUser).catch(() => null),
+        ]);
         const resolvedProfile = await resolveOnboardingProfile(profile);
         setState((current) => {
           if (!resolvedProfile && current.user?.uid === firebaseUser.uid && current.profile?.uid === firebaseUser.uid) {
-            return { ...current, loading: false, error: null };
+            return { ...current, user: firebaseUser, bakayiseIdentity, loading: false, error: null };
           }
-          return { user: firebaseUser, profile: resolvedProfile, loading: false, error: null };
+          return { ...current, user: firebaseUser, profile: resolvedProfile, bakayiseIdentity, loading: false, error: null };
         });
         if (resolvedProfile?.role === 'student' && !getCachedStudentSubscriptionState(resolvedProfile.uid)) {
           void loadStudentSubscriptionState(resolvedProfile, { maxAgeMs: 30_000 });
         }
       } catch (error) {
-        setState({ user: firebaseUser, profile: null, loading: false, error: error?.message || 'Could not load your account.' });
+        setState((current) => ({ ...current, user: firebaseUser, profile: null, loading: false, error: error?.message || 'Could not load your account.' }));
       }
     });
 
@@ -107,6 +115,29 @@ export const AuthProvider = ({ children }) => {
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(result.profile);
       setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
+      return { ...result, profile: resolvedProfile };
+    },
+    beginBakayiseSignIn,
+    beginBakayiseLink,
+    completeBakayiseCallback: async () => {
+      const result = await consumeBakayiseCallback();
+      queryClient.clear();
+      const resolvedProfile = await resolveOnboardingProfile(result.profile);
+      setState((current) => ({
+        ...current,
+        user: result.user,
+        profile: resolvedProfile,
+        bakayiseIdentity: result.bakayiseIdentity,
+        loading: false,
+        error: null,
+      }));
+      return { ...result, profile: resolvedProfile };
+    },
+    completeBakayiseSignup: async (payload) => {
+      const result = await completeBakayiseSignup(payload);
+      queryClient.clear();
+      const resolvedProfile = await resolveOnboardingProfile(result.profile);
+      setState((current) => ({ ...current, user: result.user, profile: resolvedProfile, loading: false, error: null }));
       return { ...result, profile: resolvedProfile };
     },
     completeManagedStudentInvite: async (payload) => {

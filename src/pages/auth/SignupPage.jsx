@@ -16,7 +16,7 @@ export const SignupPage = () => {
   const location = useLocation();
   const portal = getPortal();
   const portalConfig = getPortalConfig(portal);
-  const { register, registerWithGoogle, completeManagedStudentInvite, profile, loading, logout } = useAuth();
+  const { register, registerWithGoogle, completeManagedStudentInvite, completeBakayiseSignup, beginBakayiseSignIn, user, profile, loading, logout, bakayiseIdentity } = useAuth();
   const { runOperation } = useOperationStatus();
   const [creating, setCreating] = useState(false);
 
@@ -41,9 +41,19 @@ export const SignupPage = () => {
   const familyDraftId = selectionParams.get('familyDraftId') || '';
   const encodedFamilyPlan = selectionParams.get('familyPlan') || '';
   const managedStudentInvite = selectionParams.get('managedStudentInvite') || '';
+  const pendingBakayiseSignup = Boolean(bakayiseIdentity && !profile);
   const familyHandoffStarted = useRef(false);
   const [familyHandoffStatus, setFamilyHandoffStatus] = useState('Preparing your saved family plan…');
   const [inviteForm, setInviteForm] = useState({ displayName: '', email: '', password: '', marketingEmailOptIn: false });
+
+  useEffect(() => {
+    if (!pendingBakayiseSignup) return;
+    setForm((current) => ({
+      ...current,
+      fullName: current.fullName || bakayiseIdentity.displayName || user?.displayName || '',
+      email: bakayiseIdentity.email || user?.email || current.email,
+    }));
+  }, [bakayiseIdentity, pendingBakayiseSignup, user?.displayName, user?.email]);
 
   useEffect(() => {
     if (profile?.role !== ROLES.PARENT || !familyDraftId || familyHandoffStarted.current) return;
@@ -175,7 +185,8 @@ export const SignupPage = () => {
 
     try {
       const effectiveRole = form.role === 'teacher' ? ROLES.TUTOR : form.role;
-      const result = await runOperation({ operationName: 'Creating your account', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => register({
+      const createAccount = pendingBakayiseSignup ? completeBakayiseSignup : register;
+      const result = await runOperation({ operationName: 'Creating your account', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => createAccount({
         fullName: form.fullName,
         email: form.email,
         password: form.password,
@@ -220,6 +231,19 @@ export const SignupPage = () => {
     } catch (error) {
       setStatus(error.message || 'Registration failed');
     } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleBakayiseSignUp = async () => {
+    setCreating(true);
+    setStatus('');
+    try {
+      const params = new URLSearchParams(location.search);
+      params.set('role', form.role);
+      await beginBakayiseSignIn({ role: form.role, returnTo: `${location.pathname}?${params.toString()}` });
+    } catch (error) {
+      setStatus(error?.message || 'Bakayise sign-up could not be started.');
       setCreating(false);
     }
   };
@@ -333,14 +357,16 @@ export const SignupPage = () => {
             />
             <span>Email me occasional discount offers and product updates. This is optional and off by default; your choice is saved when you sign up and can be changed later in Settings. Essential account and payment emails are separate.</span>
           </label>
+          <Link to="/login?bakayiseAccountAction=link" className="block rounded-xl border border-lime-400/30 bg-lime-400/5 p-3 text-sm font-semibold text-lime-200 hover:bg-lime-400/10">I already have an Examifying account — link it before creating another</Link>
           <p className="text-xs leading-5 text-slate-400">
-            By creating an account with email or Google, you agree to Examifying{' '}
+            By creating an account with email, Google, or Bakayise, you agree to Examifying{' '}
             <Link to="/policies#terms" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Terms of Use</Link>,{' '}
             <Link to="/policies#refunds" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Refund Policy</Link>, and acknowledge our{' '}
             <Link to="/policies#privacy" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Privacy Policy</Link>.
           </p>
-          {form.role === ROLES.STUDENT ? <p className="text-xs leading-5 text-slate-400">If you are under 18, your parent, legal guardian, or another competent person must have given the consent or other lawful basis required to process your information before you create an account.</p> : null}
-          <GoogleSignInButton onClick={handleGoogleSignUp} disabled={creating}>{creating ? 'Please wait…' : 'Sign up with Google'}</GoogleSignInButton>
+          {form.role === ROLES.STUDENT ? <p className="text-xs leading-5 text-slate-400">If a parent has already created a managed Examifying student profile for you, use the invitation link they sent; creating another account will not claim that profile. If you are under 18, your parent, legal guardian, or another competent person must have given the consent or other lawful basis required to process your information before you create an account.</p> : null}
+          {pendingBakayiseSignup ? <p className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-100">Bakayise sign-in is complete. Choose your Examifying profile details and account type to continue. Your Examifying role and access will be set here.</p> : <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignUp()} disabled={creating}>{creating ? 'Please wait…' : 'Continue with Bakayise'}</button>}
+          {!pendingBakayiseSignup ? <GoogleSignInButton onClick={handleGoogleSignUp} disabled={creating}>{creating ? 'Please wait…' : 'Sign up with Google'}</GoogleSignInButton> : null}
           <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500"><span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" /></div>
         </div>
 
@@ -349,15 +375,15 @@ export const SignupPage = () => {
           <input className="input" value={form.fullName} onChange={handleChange('fullName')} required />
         </label>
 
-        <label className="block">
+        {!pendingBakayiseSignup ? <label className="block">
           <span className="label">Email</span>
           <input type="email" className="input" value={form.email} onChange={handleChange('email')} required />
-        </label>
+        </label> : null}
 
-        <label className="block">
+        {!pendingBakayiseSignup ? <label className="block">
           <span className="label">Password</span>
           <input type="password" className="input" value={form.password} onChange={handleChange('password')} required minLength={6} />
-        </label>
+        </label> : null}
 
         <div className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-4 text-sm text-lime-100">
           <span className="block text-xs font-semibold uppercase tracking-wide text-lime-300">Account type</span>
@@ -420,7 +446,7 @@ export const SignupPage = () => {
           <button
             type="submit"
             className="btn-primary w-full"
-            disabled={(form.fullName.trim() === '' || form.email.trim() === '' || form.password.trim() === '' || (form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim())) || creating}
+            disabled={(form.fullName.trim() === '' || (!pendingBakayiseSignup && (form.email.trim() === '' || form.password.trim() === '')) || (form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim())) || creating}
           >
             {creating ? 'Creating account...' : 'Create account'}
           </button>

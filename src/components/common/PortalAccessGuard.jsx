@@ -1,16 +1,18 @@
 import { useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useOperationStatus } from '../../hooks/useOperationStatus';
 import { getPortal, getPortalConfig, getPortalForProfile, getPortalSiteUrl, isProfileAllowedOnPortal } from '../../utils/portal';
 
 export const PortalAccessGuard = ({ children }) => {
+  const { pathname } = useLocation();
   const { profile, logout } = useAuth();
   const { runOperation } = useOperationStatus();
   const [signingOut, setSigningOut] = useState(false);
   const [error, setError] = useState('');
   const portal = getPortal();
 
-  if (!profile || isProfileAllowedOnPortal(profile, portal)) return children;
+  if (pathname === '/auth/bakayise/callback' || !profile || isProfileAllowedOnPortal(profile, portal)) return children;
 
   const accountPortal = getPortalForProfile(profile);
   const siteConfig = getPortalConfig(portal);

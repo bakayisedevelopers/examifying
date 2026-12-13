@@ -212,6 +212,22 @@ export const updateStudentSubjects = onCall({ cpu: 'gcf_gen1', timeoutSeconds: 3
         });
         removedSubjects.push(subject);
       }
+      if (removedSubjects.length) {
+        const removedSet = new Set(removedSubjects);
+        const remainingStaffIds = new Set();
+        episodeSnapshot.docs.forEach((document) => {
+          const data = document.data();
+          if (data.status !== 'active' || removedSet.has(normalizeSubject(data.subjectKey))) return;
+          if (data.primaryTutorId) remainingStaffIds.add(data.primaryTutorId);
+          (data.activeStaffIds ?? []).forEach((staffId) => {
+            if (typeof staffId === 'string' && staffId) remainingStaffIds.add(staffId);
+          });
+        });
+        transaction.update(studentRef, {
+          staffProfileReaders: [...remainingStaffIds],
+          updatedAt: timestamp,
+        });
+      }
       return removedSubjects;
     });
     return { studentId, removedSubjects: removed };
@@ -396,6 +412,10 @@ export const assignStudentToTutor = onCall({ cpu: 'gcf_gen1' }, async (request) 
         staffMemberships: [...(current.staffMemberships ?? []), membership({ uid: tutorId, role: 'co-owner', grantedAt: now, grantedBy: actorId })],
         updatedAt: now,
       });
+      transaction.update(studentRef, {
+        staffProfileReaders: admin.firestore.FieldValue.arrayUnion(tutorId),
+        updatedAt: now,
+      });
       return { id: currentEpisode.id, studentId, tutorId, subject };
     });
   } catch (error) {
@@ -415,30 +435,136 @@ export const manageStaffStudentAccess = onCall({ cpu: 'gcf_gen1' }, async (reque
   if (!['grant', 'revoke'].includes(action) || !studentId) throw new HttpsError('invalid-argument', 'A valid access action is required.');
   if (!tutorId || (action === 'grant' && !ACCESS_ROLES.includes(accessRole))) throw new HttpsError('invalid-argument', 'Tutor and valid role are required.');
   const db = getDb();
-  const episodeSnapshot = await subjectCollection(db, studentId).where('subjectKey', '==', subject).where('status', '==', 'active').limit(1).get();
-  if (episodeSnapshot.empty) throw new HttpsError('not-found', 'Active subject episode not found.');
-  const episode = episodeSnapshot.docs[0];
-  const episodeData = episode.data();
-  if (episodeData.primaryTutorId !== actorId && episodeData.staffByUid?.[actorId] !== 'co-owner') {
-    throw new HttpsError('permission-denied', 'Only the primary tutor or a co-owner can manage staff.');
-  }
-  if (action === 'revoke' && episodeData.primaryTutorId === tutorId) {
-    throw new HttpsError('failed-precondition', 'The primary tutor must be replaced by an admin, not revoked as shared staff.');
-  }
-  const target = await db.collection('users').doc(tutorId).get();
-  if (action === 'grant') ensureTutorForSubject(target.exists ? target.data() : null, subject);
   const now = admin.firestore.Timestamp.now();
-  const memberships = (episodeData.staffMemberships ?? []).map((item) =>
-    item.uid === tutorId && !item.endedAt ? { ...item, endedAt: now, endedBy: actorId } : item);
-  if (action === 'grant') memberships.push(membership({ uid: tutorId, role: accessRole, grantedAt: now, grantedBy: actorId }));
-  const activeIds = new Set(episodeData.activeStaffIds ?? []);
-  if (action === 'grant') activeIds.add(tutorId); else activeIds.delete(tutorId);
-  await episode.ref.update({
-    activeStaffIds: [...activeIds], historicalStaffIds: admin.firestore.FieldValue.arrayUnion(tutorId),
-    [`staffByUid.${tutorId}`]: action === 'grant' ? accessRole : admin.firestore.FieldValue.delete(),
-    staffMemberships: memberships, updatedAt: now,
+  const studentRef = db.collection('users').doc(studentId);
+  const targetRef = db.collection('users').doc(tutorId);
+  const episodeQuery = subjectCollection(db, studentId).where('status', '==', 'active');
+  return db.runTransaction(async (transaction) => {
+    const [studentSnapshot, episodeSnapshot, targetSnapshot] = await Promise.all([
+      transaction.get(studentRef), transaction.get(episodeQuery), transaction.get(targetRef),
+    ]);
+    if (!studentSnapshot.exists || studentSnapshot.data().role !== 'student') throw new HttpsError('not-found', 'Student profile not found.');
+    const episode = episodeSnapshot.docs.find((document) => normalizeSubject(document.data().subjectKey) === subject);
+    if (!episode) throw new HttpsError('not-found', 'Active subject episode not found.');
+    const episodeData = episode.data();
+    if (episodeData.primaryTutorId !== actorId && episodeData.staffByUid?.[actorId] !== 'co-owner') {
+      throw new HttpsError('permission-denied', 'Only the primary tutor or a co-owner can manage staff.');
+    }
+    if (action === 'revoke' && episodeData.primaryTutorId === tutorId) {
+      throw new HttpsError('failed-precondition', 'The primary tutor must be replaced by an admin, not revoked as shared staff.');
+    }
+    if (action === 'grant') ensureTutorForSubject(targetSnapshot.exists ? targetSnapshot.data() : null, subject);
+    const memberships = (episodeData.staffMemberships ?? []).map((item) =>
+      item.uid === tutorId && !item.endedAt ? { ...item, endedAt: now, endedBy: actorId } : item);
+    if (action === 'grant') memberships.push(membership({ uid: tutorId, role: accessRole, grantedAt: now, grantedBy: actorId }));
+    const activeIds = new Set(episodeData.activeStaffIds ?? []);
+    if (action === 'grant') activeIds.add(tutorId); else activeIds.delete(tutorId);
+    const profileReaders = new Set();
+    episodeSnapshot.docs.forEach((document) => {
+      const data = document.data();
+      const assignedStaff = new Set(data.activeStaffIds ?? []);
+      if (document.id === episode.id) {
+        if (action === 'grant') assignedStaff.add(tutorId); else assignedStaff.delete(tutorId);
+      }
+      if (data.primaryTutorId) profileReaders.add(data.primaryTutorId);
+      assignedStaff.forEach((staffId) => profileReaders.add(staffId));
+    });
+    transaction.update(episode.ref, {
+      activeStaffIds: [...activeIds], historicalStaffIds: admin.firestore.FieldValue.arrayUnion(tutorId),
+      [`staffByUid.${tutorId}`]: action === 'grant' ? accessRole : admin.firestore.FieldValue.delete(),
+      staffMemberships: memberships, updatedAt: now,
+    });
+    transaction.update(studentRef, { staffProfileReaders: [...profileReaders], updatedAt: now });
+    return { id: `${episode.id}:${tutorId}`, studentId, tutorId, subject, accessRole, active: action === 'grant' };
   });
-  return { id: `${episode.id}:${tutorId}`, studentId, tutorId, subject, accessRole, active: action === 'grant' };
+});
+
+const requireCoOwnerEpisode = async ({ db, uid, studentId, subjectInstanceId, subject }) => {
+  if (typeof studentId !== 'string' || !studentId || typeof subjectInstanceId !== 'string' || !subjectInstanceId) {
+    throw new HttpsError('invalid-argument', 'A student and active subject assignment are required.');
+  }
+  const episodeSnapshot = await subjectCollection(db, studentId).doc(subjectInstanceId).get();
+  if (!episodeSnapshot.exists) throw new HttpsError('not-found', 'The active subject assignment could not be found.');
+  const episode = episodeSnapshot.data();
+  if (episode.status !== 'active' || normalizeSubject(episode.subjectKey) !== normalizeSubject(subject)) {
+    throw new HttpsError('failed-precondition', 'The requested subject assignment is no longer active.');
+  }
+  if (episode.primaryTutorId !== uid && episode.staffByUid?.[uid] !== 'co-owner') {
+    throw new HttpsError('permission-denied', 'Only the primary tutor or a co-owner can view staff access for this student.');
+  }
+  return episode;
+};
+
+export const listEligibleStaffForAccess = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const uid = requireUid(request);
+  const { studentId, subjectInstanceId } = request.data ?? {};
+  const subject = normalizeSubject(request.data?.subject);
+  const db = getDb();
+  await requireCoOwnerEpisode({ db, uid, studentId, subjectInstanceId, subject });
+  const profiles = await db.collection('users').where('role', 'in', ['tutor', 'teacher']).get();
+  return profiles.docs
+    .filter((snapshot) => snapshot.id !== uid && approvedSubjects(snapshot.data()).includes(subject))
+    .map((snapshot) => {
+      const profile = snapshot.data();
+      return {
+        uid: snapshot.id,
+        displayName: String(profile.displayName || '').trim(),
+        role: profile.role,
+        isTeacher: profile.isTeacher === true || profile.isTeacher === 'true' || profile.role === 'teacher',
+      };
+    });
+});
+
+export const listStudentStaffAccess = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const uid = requireUid(request);
+  const { studentId, subjectInstanceId } = request.data ?? {};
+  const subject = normalizeSubject(request.data?.subject);
+  const db = getDb();
+  const episode = await requireCoOwnerEpisode({ db, uid, studentId, subjectInstanceId, subject });
+  const staff = Object.entries(episode.staffByUid ?? {})
+    .filter(([staffUid]) => staffUid !== episode.primaryTutorId);
+  const profiles = await Promise.all(staff.map(([staffUid]) => db.collection('users').doc(staffUid).get()));
+  return staff.map(([staffUid, accessRole], index) => ({
+    id: staffUid,
+    tutorId: staffUid,
+    accessRole,
+    studentId,
+    subject,
+    displayName: String(profiles[index]?.data()?.displayName || '').trim() || staffUid,
+    isCurrentUser: staffUid === uid,
+  }));
+});
+
+export const getAssignedTutorProfile = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const uid = requireUid(request);
+  const studentId = String(request.data?.studentId ?? '').trim();
+  const subject = normalizeSubject(request.data?.subject);
+  if (!studentId) throw new HttpsError('invalid-argument', 'A student account is required.');
+  const db = getDb();
+  const [studentSnapshot, requesterSnapshot] = await Promise.all([
+    db.collection('users').doc(studentId).get(),
+    db.collection('users').doc(uid).get(),
+  ]);
+  const student = studentSnapshot.exists ? studentSnapshot.data() : null;
+  const requester = requesterSnapshot.exists ? requesterSnapshot.data() : null;
+  const isLinkedParent = requester?.role === 'parent' && student?.parentId === uid;
+  if (!student || student.role !== 'student' || (uid !== studentId && requester?.role !== 'admin' && !isLinkedParent)) {
+    throw new HttpsError('permission-denied', 'Only this student, their linked parent, or an admin can view the assigned tutor profile.');
+  }
+  const episodes = await subjectCollection(db, studentId)
+    .where('subjectKey', '==', subject).where('status', '==', 'active').limit(1).get();
+  const tutorId = episodes.docs[0]?.data().primaryTutorId;
+  if (!tutorId) return null;
+  const tutorSnapshot = await db.collection('users').doc(tutorId).get();
+  if (!tutorSnapshot.exists) return null;
+  const tutor = tutorSnapshot.data();
+  return {
+    uid: tutorId,
+    displayName: String(tutor.displayName || '').trim(),
+    role: tutor.role,
+    isTeacher: tutor.isTeacher === true || tutor.isTeacher === 'true' || tutor.role === 'teacher',
+    photoURL: typeof tutor.photoURL === 'string' ? tutor.photoURL : '',
+  };
 });
 
 export const changeStudentGrade = onCall({ cpu: 'gcf_gen1' }, async (request) => {
@@ -584,7 +710,7 @@ export const changeStudentGrade = onCall({ cpu: 'gcf_gen1' }, async (request) =>
         ...(quotaUpdates.has(episode.ref.path) ? { lessonQuota: quotaUpdates.get(episode.ref.path) } : {}),
         updatedAt: now,
       }));
-      transaction.update(studentRef, { grade, updatedAt: now });
+      transaction.update(studentRef, { grade, staffProfileReaders: [], updatedAt: now });
     }
     quotaUpdates.forEach((lessonQuota, episodePath) => {
       if (activeToCancel.some((episode) => episode.ref.path === episodePath)) return;

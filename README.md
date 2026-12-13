@@ -75,6 +75,9 @@ Frontend variables:
 - `VITE_FIREBASE_APP_ID`
 - `VITE_FIRESTORE_DATABASE_ID` (use `(default)` or your named database such as `tutoring`)
 - `VITE_FIREBASE_VAPID_KEY` (for web push notifications)
+- `VITE_BAKAYISE_FIREBASE_API_KEY`, `VITE_BAKAYISE_FIREBASE_AUTH_DOMAIN`, `VITE_BAKAYISE_FIREBASE_PROJECT_ID`, `VITE_BAKAYISE_FIREBASE_STORAGE_BUCKET`, `VITE_BAKAYISE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_BAKAYISE_FIREBASE_APP_ID` (public config for the separate Bakayise broker Functions app; set the project ID to `bakayise-company`)
+
+The Bakayise broker flow, callback origins, and central setup requirements are documented in [BAKAYISE-FIREBASE-BROKER.md](docs/BAKAYISE-FIREBASE-BROKER.md).
 
 Functions variables:
 

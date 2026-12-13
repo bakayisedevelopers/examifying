@@ -7,6 +7,87 @@ const inviteCollection = (db, studentId) => db.collection('users').doc(studentId
   .collection('private').doc('managedStudentInvites').collection('tokens');
 const hashToken = (token) => createHash('sha256').update(token).digest('hex');
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const grades = new Set(Array.from({ length: 9 }, (_, index) => `Grade ${index + 4}`));
+const provinces = new Set(['Eastern Cape', 'Free State', 'Gauteng', 'KwaZulu-Natal', 'Limpopo', 'Mpumalanga', 'North West', 'Northern Cape', 'Western Cape']);
+const normalizeEmailPart = (value) => String(value ?? '')
+  .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48);
+
+const managedProfileEmailExists = async (db, email) => {
+  const [profileMatches, authMatch] = await Promise.all([
+    db.collection('users').where('emailLowercase', '==', email).limit(1).get(),
+    admin.auth().getUserByEmail(email).then(() => true).catch((error) => {
+      if (error?.code === 'auth/user-not-found') return false;
+      throw error;
+    }),
+  ]);
+  return !profileMatches.empty || authMatch;
+};
+
+export const createManagedStudentProfile = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const parentId = request.auth?.uid;
+  if (!parentId) throw new HttpsError('unauthenticated', 'Sign in as a parent to create a managed student.');
+  const displayName = String(request.data?.displayName ?? '').trim().replace(/\s+/g, ' ');
+  const grade = String(request.data?.grade ?? '').trim();
+  const province = String(request.data?.province ?? '').trim();
+  const school = String(request.data?.school ?? '').trim();
+  const whatsappNumber = String(request.data?.whatsappNumber ?? '').trim();
+  const autoGenerateEmail = request.data?.autoGenerateEmail === true;
+  let email = String(request.data?.email ?? '').trim().toLowerCase();
+  if (!displayName || displayName.length > 100 || !grades.has(grade)) {
+    throw new HttpsError('invalid-argument', 'Enter the student’s name and a valid grade.');
+  }
+  if (!provinces.has(province)) throw new HttpsError('invalid-argument', 'Choose the student’s province.');
+  if (!school || school.length > 200) throw new HttpsError('invalid-argument', 'Enter the student’s school.');
+  if (!/^\+[1-9][0-9]{7,14}$/.test(whatsappNumber)) throw new HttpsError('invalid-argument', 'Enter a valid WhatsApp number.');
+
+  const db = getDb();
+  const parentSnapshot = await db.collection('users').doc(parentId).get();
+  if (!parentSnapshot.exists || parentSnapshot.data()?.role !== 'parent') {
+    throw new HttpsError('permission-denied', 'Only a parent account can create a managed student.');
+  }
+  if (autoGenerateEmail) {
+    const namePrefix = normalizeEmailPart(displayName);
+    const parentEmailPrefix = normalizeEmailPart(parentSnapshot.data()?.email?.split('@')[0]);
+    if (!namePrefix || !parentEmailPrefix) throw new HttpsError('failed-precondition', 'A name and parent email are required to generate the student email.');
+    const base = `${namePrefix}-${parentEmailPrefix}`;
+    email = `${base}@examifying.com`;
+    let suffix = 2;
+    while (await managedProfileEmailExists(db, email)) {
+      email = `${base}-${suffix}@examifying.com`;
+      suffix += 1;
+      if (suffix > 100) throw new HttpsError('resource-exhausted', 'Could not generate a unique student email. Enter an email address instead.');
+    }
+  }
+  if (!emailPattern.test(email) || email.length > 254) throw new HttpsError('invalid-argument', 'Enter a valid student email or choose automatic email generation.');
+  if (await managedProfileEmailExists(db, email)) {
+    throw new HttpsError('already-exists', 'A profile already uses this email. Link that student instead or choose another email.');
+  }
+
+  const studentRef = db.collection('users').doc();
+  const profile = {
+    uid: studentRef.id,
+    role: 'student',
+    displayName,
+    email,
+    emailLowercase: email,
+    grade,
+    province,
+    school,
+    whatsappNumber,
+    parentId,
+    isManagedStudent: true,
+    authUserExists: false,
+    profileCompletionStatus: 'unpaid_incomplete',
+    paymentCompleted: false,
+    subscriptionStatus: 'pending',
+    previousYearMark: 0,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+  await studentRef.create(profile);
+  return profile;
+});
 
 export const createManagedStudentInvite = onCall({ cpu: 'gcf_gen1' }, async (request) => {
   const parentId = request.auth?.uid;

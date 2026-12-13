@@ -247,8 +247,13 @@ export const TutorStudentDetailsPage = () => {
   });
   const staffMembersQuery = useQuery({
     queryKey: [...detailKey, 'staff-options', activeSubject ?? ''],
-    queryFn: () => getStaffMembersForAccess({ tutorId: profile.uid, subject: activeSubject }),
-    enabled: Boolean(isDetailsOpen && student?.accessRole === 'co-owner' && profile?.uid && activeSubject),
+    queryFn: () => getStaffMembersForAccess({
+      tutorId: profile.uid,
+      studentId,
+      subjectInstanceId: coreData?.studentContext?.subjectInstanceId,
+      subject: activeSubject,
+    }),
+    enabled: Boolean(isDetailsOpen && student?.accessRole === 'co-owner' && profile?.uid && studentId && activeSubject && coreData?.studentContext?.subjectInstanceId),
     staleTime: 60_000,
   });
 

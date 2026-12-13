@@ -1,5 +1,6 @@
 import {
   GoogleAuthProvider,
+  signInWithCustomToken,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -17,10 +18,86 @@ import { normalizeWhatsAppNumber } from '../utils/whatsapp';
 import { LEGAL_POLICY_VERSION } from '../lib/legalPolicyVersion';
 import { trackFirestoreRead } from './performanceTelemetry';
 import { redeemManagedStudentInvite as redeemManagedStudentInviteToken } from './parentFamilyService';
+import { getPortal, getPortalConfig } from '../utils/portal';
+import { exchangeProductSignIn, isBakayiseBrokerConfigured, startProductLink } from './bakayiseAccountService';
 
 const provider = isFirebaseConfigured ? new GoogleAuthProvider() : null;
 provider?.addScope('email');
 const profileRequests = new Map();
+const BAKAYISE_CALLBACK_STATE_KEY = 'examifying-bakayise-callback-state';
+const BAKAYISE_ACCOUNT_URL = 'https://bakayise.com/account';
+const BAKAYISE_PRODUCT_ID = 'bakayise-examifying';
+
+const createRandomState = () => {
+  if (!globalThis.crypto?.getRandomValues) throw new Error('Secure browser randomness is not available. Please use a supported browser.');
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
+};
+
+export const beginBakayiseSignIn = ({ role = '', returnTo = '' } = {}) => {
+  if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
+  if (!isBakayiseBrokerConfigured) throw new Error('Bakayise sign-in is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
+  const state = createRandomState();
+  sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo, createdAt: Date.now() }));
+  const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
+  accountUrl.searchParams.set('product', BAKAYISE_PRODUCT_ID);
+  accountUrl.searchParams.set('state', state);
+  window.location.assign(accountUrl.toString());
+};
+
+export const beginBakayiseLink = async () => {
+  const currentUser = auth?.currentUser;
+  if (!currentUser) throw new Error('Sign in to your existing Examifying account before linking Bakayise.');
+  const currentUserId = currentUser.uid;
+  const legacyIdToken = await currentUser.getIdToken(true);
+  const linkResult = await startProductLink(legacyIdToken);
+  const linkCode = linkResult?.linkCode;
+  if (auth.currentUser?.uid !== currentUserId) throw new Error('Your Examifying account changed during linking. Sign in again and retry.');
+  if (typeof linkCode !== 'string' || !linkCode) throw new Error('Bakayise could not start the account link. No Examifying data was changed.');
+  const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
+  accountUrl.hash = new URLSearchParams({ linkCode }).toString();
+  window.location.assign(accountUrl.toString());
+};
+
+export const getBakayiseIdentity = async (user) => {
+  if (!user) return null;
+  const { claims } = await user.getIdTokenResult();
+  if (typeof claims.bakayiseUid !== 'string' || !claims.bakayiseUid) return null;
+  return {
+    uid: claims.bakayiseUid,
+    displayName: typeof claims.bakayiseDisplayName === 'string' ? claims.bakayiseDisplayName : '',
+    email: typeof claims.bakayiseEmail === 'string' ? claims.bakayiseEmail : '',
+  };
+};
+
+export const consumeBakayiseCallback = async () => {
+  if (!auth) throw new Error('Examifying Firebase is not configured.');
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('code') || '';
+  const returnedState = params.get('state') || '';
+  let pending = null;
+  try { pending = JSON.parse(sessionStorage.getItem(BAKAYISE_CALLBACK_STATE_KEY) || 'null'); } catch { /* Treat malformed transient state as missing. */ }
+  const stateAge = Date.now() - Number(pending?.createdAt || 0);
+  const stateMatches = Boolean(pending?.state && returnedState && pending.state === returnedState
+    && Number.isFinite(stateAge) && stateAge >= 0 && stateAge <= 5 * 60 * 1000);
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.hash}`);
+  sessionStorage.removeItem(BAKAYISE_CALLBACK_STATE_KEY);
+  if (!stateMatches) throw new Error('Bakayise sign-in could not be verified. Start again from Examifying.');
+  if (!code) throw new Error('Bakayise did not return a sign-in code. Start again from Examifying.');
+
+  const exchangeResult = await exchangeProductSignIn(code);
+  if (typeof exchangeResult?.customToken !== 'string' || !exchangeResult.customToken) {
+    throw new Error('Bakayise did not return an Examifying sign-in token. Start again or contact support.');
+  }
+  const credential = await signInWithCustomToken(auth, exchangeResult.customToken);
+  const profile = await getUserProfile(credential.user.uid);
+  const bakayiseIdentity = await getBakayiseIdentity(credential.user);
+  if (!bakayiseIdentity) {
+    await signOut(auth);
+    throw new Error('The Bakayise sign-in token is missing its identity claims. No Examifying profile was created. Contact support.');
+  }
+  return { user: credential.user, profile, bakayiseIdentity, intent: pending };
+};
 
 export const loginWithEmail = async ({ email, password }) => {
   if (!auth) throw new Error('Firebase not configured. Please set up environment variables.');
@@ -158,6 +235,76 @@ export const registerWithGoogle = async ({ role, marketingEmailOptIn = false } =
     }
     throw error;
   }
+};
+
+export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}, legalAcceptance } = {}) => {
+  const user = auth?.currentUser;
+  if (!user || !db) throw new Error('Complete Bakayise sign-in before setting up your Examifying account.');
+  if (!['student', 'tutor', 'teacher', 'parent'].includes(role)) throw new Error('Choose a valid account type.');
+  const signupRole = getPortalConfig(getPortal()).signupRole;
+  const isTeacherPortalTutor = signupRole === 'teacher' && role === 'tutor' && extraProfile.isTeacher === true;
+  if (role !== signupRole && !isTeacherPortalTutor) throw new Error('Choose the account type for this Examifying portal.');
+  const bakayiseIdentity = await getBakayiseIdentity(user);
+  if (!bakayiseIdentity) throw new Error('This account has not completed the Bakayise sign-in flow.');
+  if (legalAcceptance?.termsAccepted !== true || legalAcceptance?.privacyNoticeAcknowledged !== true || !legalAcceptance?.version) {
+    throw new Error('Please accept the current Terms of Use and acknowledge the Privacy Policy before creating an account.');
+  }
+  const cleanName = String(fullName || bakayiseIdentity.displayName || user.displayName || '').trim();
+  if (!cleanName) throw new Error('Enter your full name.');
+  const isTutorRole = role === 'tutor' || role === 'teacher';
+  const email = user.email || bakayiseIdentity.email || '';
+  const profileRef = doc(db, collections.users, user.uid);
+  const marketingEmailOptIn = extraProfile.marketingEmailOptIn === true;
+  const whatsappNumber = role === 'student' ? normalizeWhatsAppNumber(extraProfile.whatsappNumber) : '';
+  const tutorWhatsAppNumber = isTutorRole ? normalizeWhatsAppNumber(extraProfile.whatsappNumber) : '';
+  const studentDefaults = role === 'student' ? {
+    paymentCompleted: false,
+    subscriptionStatus: 'pending',
+    profileCompletionStatus: 'unpaid_incomplete',
+  } : {};
+  const safeExtraProfile = Object.fromEntries(Object.entries(extraProfile)
+    .filter(([key]) => ['grade', 'province', 'school'].includes(key)));
+  const profile = Object.fromEntries(Object.entries({
+    ...safeExtraProfile,
+    ...studentDefaults,
+    uid: user.uid,
+    email,
+    emailLowercase: email.toLowerCase(),
+    displayName: cleanName,
+    role,
+    accountSetupStatus: 'completed',
+    marketingEmailOptIn,
+    termsAccepted: true,
+    termsAcceptedAt: serverTimestamp(),
+    termsVersion: legalAcceptance.version,
+    privacyNoticeAcknowledged: true,
+    privacyNoticeAcknowledgedAt: serverTimestamp(),
+    privacyNoticeVersion: legalAcceptance.version,
+    ...(isTutorRole ? { subject: null, subjects: [], profileCompletionStatus: 'incomplete' } : {}),
+    isTeacher: role === 'teacher' || extraProfile.isTeacher === true || extraProfile.isTeacher === 'true',
+    createdAt: serverTimestamp(),
+    ...(role === 'student' ? { whatsappNumber } : {}),
+  }).filter(([, value]) => value !== undefined));
+  const created = await runTransaction(db, async (transaction) => {
+    const existing = await transaction.get(profileRef);
+    if (existing.exists()) return false;
+    transaction.set(profileRef, profile);
+    return true;
+  });
+  let completedProfile = profile;
+  if (!created) {
+    const existingProfile = await getUserProfile(user.uid);
+    if (!existingProfile || existingProfile.role !== role || existingProfile.uid !== user.uid) {
+      throw new Error('An Examifying profile already exists for this sign-in. Sign in to that account or contact support.');
+    }
+    completedProfile = existingProfile;
+  }
+  await updateProfile(user, { displayName: cleanName });
+  if (isTutorRole) {
+    if (!functions) throw new Error('Firebase Functions are not configured. Tutor WhatsApp setup is temporarily unavailable.');
+    await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: tutorWhatsAppNumber });
+  }
+  return { user, profile: completedProfile };
 };
 
 export const updateStudentOnboarding = async ({ uid, previousYearMark }) => {

@@ -2153,12 +2153,22 @@ export const getTopicResolverSourceRecords = async ({ subject, grade } = {}) => 
   }
 
   ensureDb();
-  const [paperSnapshot, lessonSnapshot, userSnapshot] = await Promise.all([
+  const [paperSnapshot, lessonSnapshot] = await Promise.all([
     getDocs(query(collection(db, collections.questionPapers), where('subject', '==', subject))),
     getDocs(query(collectionGroup(db, 'lessons'), where('subject', '==', subject))),
-    getDocs(query(collection(db, collections.users), where('grade', '==', grade))),
   ]);
-  const gradeStudentIds = new Set(userSnapshot.docs.map((item) => item.id));
+  const gradeByLessonPath = new Map();
+  const missingGradeLessonDocs = lessonSnapshot.docs.filter((item) => !item.data().grade && item.data().studentId);
+  const episodeReferences = [...new Map(missingGradeLessonDocs
+    .map((item) => [item.ref.parent.parent.path, item.ref.parent.parent])).values()];
+  const episodeSnapshots = await Promise.all(episodeReferences.map((reference) => getDoc(reference)));
+  const gradeByEpisodePath = new Map(episodeSnapshots.map((snapshot) => [
+    snapshot.ref.path,
+    snapshot.exists() ? snapshot.data().grade || snapshot.data().gradeLevel || '' : '',
+  ]));
+  missingGradeLessonDocs.forEach((item) => {
+    gradeByLessonPath.set(item.ref.path, gradeByEpisodePath.get(item.ref.parent.parent.path) || '');
+  });
   const records = [];
   const addTopics = ({ rawTopics, subject, grade, sourceType, sourceLabel }) => {
     (rawTopics ?? []).forEach((value) => {
@@ -2187,11 +2197,12 @@ export const getTopicResolverSourceRecords = async ({ subject, grade } = {}) => 
   lessonSnapshot.docs.forEach((item) => {
     const lesson = item.data();
     if (['planned', 'missed', 'cancelled'].includes(lesson.status) || lesson.attendanceStatus === 'missed' || lesson.attended === false) return;
-    if (lesson.grade ? lesson.grade !== grade : !gradeStudentIds.has(lesson.studentId)) return;
+    const lessonGrade = lesson.grade || gradeByLessonPath.get(item.ref.path) || '';
+    if (lessonGrade !== grade) return;
     addTopics({
       rawTopics: [lesson.topic, ...(lesson.topics ?? [])],
       subject: lesson.subject,
-      grade: lesson.grade || grade,
+      grade: lessonGrade,
       sourceType: 'lesson',
       sourceLabel: lesson.studentName || lesson.studentId || item.id,
     });
@@ -4141,14 +4152,14 @@ export const getTutorAssignedStudentContexts = async (tutorId, studentId = null)
   if (studentId) {
     const studentSubjects = collection(db, 'users', studentId, 'subjects');
     const [staffSnapshot, primaryTutorSnapshot] = await Promise.all([
-      getDocs(query(studentSubjects, where('activeStaffIds', 'array-contains', tutorId))),
-      getDocs(query(studentSubjects, where('primaryTutorId', '==', tutorId))),
+      getDocs(query(studentSubjects, where('activeStaffIds', 'array-contains', tutorId), where('status', '==', 'active'))),
+      getDocs(query(studentSubjects, where('primaryTutorId', '==', tutorId), where('status', '==', 'active'))),
     ]);
     candidateSnapshots = [...staffSnapshot.docs, ...primaryTutorSnapshot.docs];
   } else {
     const [staffSnapshot, primaryTutorSnapshot] = await Promise.all([
       getDocs(query(collectionGroup(db, 'subjects'), where('activeStaffIds', 'array-contains', tutorId), where('status', '==', 'active'))),
-      getDocs(query(collectionGroup(db, 'subjects'), where('primaryTutorId', '==', tutorId))),
+      getDocs(query(collectionGroup(db, 'subjects'), where('primaryTutorId', '==', tutorId), where('status', '==', 'active'))),
     ]);
     candidateSnapshots = [...staffSnapshot.docs, ...primaryTutorSnapshot.docs];
   }
@@ -4190,14 +4201,13 @@ export const getTutorAssignmentHistoryContexts = async (tutorId, studentId = nul
       && (!studentId || episode.data().historicalStaffIds?.includes(tutorId)))
     .map((entry, index) => ({
       studentId: episode.data().studentId, uid: episode.data().studentId, subject: episode.data().subjectKey,
+      displayName: episode.data().studentName || episode.data().studentId,
+      grade: episode.data().grade || '',
       subjectInstanceId: episode.id, assignmentId: episode.id, assignmentPeriodId: `${episode.id}:${index}`,
       accessRole: entry.role, isPrimaryTutor: entry.role === 'co-owner' && episode.data().primaryTutorId === tutorId,
       assignmentStartedAt: entry.grantedAt, assignmentEndedAt: entry.endedAt, assignmentEndReason: episode.data().endReason ?? 'access_ended',
     })));
-  const studentIds = [...new Set(rows.map((row) => row.studentId).filter(Boolean))];
-  const profiles = await Promise.all(studentIds.map((id) => getDoc(doc(db, collections.users, id))));
-  const profilesByStudentId = new Map(studentIds.map((id, index) => [id, profiles[index].exists() ? profiles[index].data() : {}]));
-  return rows.map((row) => ({ ...(profilesByStudentId.get(row.studentId) ?? {}), ...row }));
+  return rows;
 };
 
 export const getTutorAssignmentHistoryData = async ({ tutorId, studentId, periodId, historyContexts = null }) => {
@@ -4213,11 +4223,12 @@ export const getTutorAssignmentHistoryData = async ({ tutorId, studentId, period
   return { period, exercises: map(exercises), reports: reportRows, lessons: await hydrateEpisodeLessonScores(map(lessons), studentId, period.subjectInstanceId), peerMarkedWork: [] };
 };
 
-export const getStaffMembersForAccess = async ({ tutorId, subject = DEFAULT_SUBJECT }) => {
+export const getStaffMembersForAccess = async ({ tutorId, studentId, subjectInstanceId, subject = DEFAULT_SUBJECT }) => {
   if (!tutorId) return [];
   if (!isFirebaseConfigured) return getApprovedTutorOrTeacherProfiles(demoUsers, subject).filter((user) => user.uid !== tutorId);
-  const snapshot = await getDocs(collection(db, collections.users));
-  return getApprovedTutorOrTeacherProfiles(snapshot.docs.map((item) => item.data()), subject).filter((user) => user.uid !== tutorId);
+  if (!functions) throw new Error('Firebase Functions are not configured. Staff access options are temporarily unavailable.');
+  const result = await httpsCallable(functions, 'listEligibleStaffForAccess')({ studentId, subjectInstanceId, subject });
+  return Array.isArray(result.data) ? result.data : [];
 };
 
 export const setStaffStudentAccess = async ({ actorId, studentId, tutorId, subject = DEFAULT_SUBJECT, accessRole }) => {
@@ -4229,17 +4240,9 @@ export const setStaffStudentAccess = async ({ actorId, studentId, tutorId, subje
 
 export const getStaffStudentAccess = async ({ studentId, subject = DEFAULT_SUBJECT, tutorId, subjectInstanceId }) => {
   if (!isFirebaseConfigured) return [];
-  const episodeSnapshot = subjectInstanceId
-    ? await getDoc(doc(db, 'users', studentId, 'subjects', subjectInstanceId))
-    : null;
-  const episode = episodeSnapshot
-    ? (episodeSnapshot.exists() ? { id: episodeSnapshot.id, ...episodeSnapshot.data() } : null)
-    : await getActiveSubjectEpisode(studentId, subject);
-  if (!episode) return [];
-  const records = Object.entries(episode.staffByUid ?? {}).filter(([uid]) => uid !== episode.primaryTutorId);
-  const people = await Promise.all(records.map(([uid]) => getDoc(doc(db, collections.users, uid))));
-  return records.map(([uid, accessRole], index) => ({ id: uid, tutorId: uid, accessRole, studentId, subject,
-    displayName: people[index].exists() ? people[index].data().displayName || people[index].data().email : uid, isCurrentUser: uid === tutorId }));
+  if (!functions) throw new Error('Firebase Functions are not configured. Staff access details are temporarily unavailable.');
+  const result = await httpsCallable(functions, 'listStudentStaffAccess')({ studentId, subject, subjectInstanceId });
+  return Array.isArray(result.data) ? result.data.map((item) => ({ ...item, isCurrentUser: item.tutorId === tutorId })) : [];
 };
 
 export const revokeStaffStudentAccess = async ({ actorId, studentId, subject = DEFAULT_SUBJECT, accessId }) => {
@@ -4439,11 +4442,20 @@ export const deleteLesson = async (lessonId, tutorId) => {
 export const subscribeToAssignedTutorForStudent = (studentId, callback, subject = DEFAULT_SUBJECT) => {
   if (!studentId || !isFirebaseConfigured) { callback(null); return () => {}; }
   const q = query(collection(db, 'users', studentId, 'subjects'), where('subjectKey', '==', subject), where('status', '==', 'active'), limit(1));
-  return onSnapshot(q, async (snapshot) => {
+  let requestVersion = 0;
+  const unsubscribe = onSnapshot(q, async (snapshot) => {
+    const currentRequest = ++requestVersion;
     const tutorId = snapshot.docs[0]?.data().primaryTutorId;
     if (!tutorId) { callback(null); return; }
-    const tutor = await getDoc(doc(db, collections.users, tutorId)); callback(tutor.exists() ? tutor.data() : null);
+    if (!functions) { callback(null); return; }
+    try {
+      const result = await httpsCallable(functions, 'getAssignedTutorProfile')({ studentId, subject });
+      if (currentRequest === requestVersion) callback(result.data || null);
+    } catch {
+      if (currentRequest === requestVersion) callback(null);
+    }
   });
+  return () => { requestVersion += 1; unsubscribe(); };
 };
 
 export const subscribeToUserProfile = (uid, callback) => {
@@ -4587,14 +4599,6 @@ export const getParentStudentProfile = async ({ parentId, studentId }) => {
   return student;
 };
 
-const normalizedEmailPart = (value) => String(value ?? '')
-  .normalize('NFKD')
-  .replace(/[\u0300-\u036f]/g, '')
-  .toLowerCase()
-  .replace(/[^a-z0-9]+/g, '-')
-  .replace(/^-+|-+$/g, '')
-  .slice(0, 48);
-
 export const createManagedStudentProfileForParent = async ({ parentId, displayName, grade, province, school, whatsappNumber, email = '', autoGenerateEmail = false }) => {
   const cleanName = String(displayName ?? '').trim().replace(/\s+/g, ' ');
   const cleanGrade = String(grade ?? '').trim();
@@ -4605,50 +4609,17 @@ export const createManagedStudentProfileForParent = async ({ parentId, displayNa
   if (!cleanSchool) throw new Error('Enter the student’s school.');
   const cleanWhatsAppNumber = normalizeWhatsAppNumber(whatsappNumber);
   if (!isFirebaseConfigured) return { uid: `demo-managed-${Date.now()}`, parentId, displayName: cleanName, grade: cleanGrade };
-  ensureDb();
-  const parentSnapshot = await getDoc(doc(db, collections.users, parentId));
-  if (!parentSnapshot.exists() || parentSnapshot.data().role !== 'parent') throw new Error('Only a parent account can create a managed student.');
-  const parentEmailPrefix = normalizedEmailPart(parentSnapshot.data().email?.split('@')[0]);
-  let cleanEmail = String(email ?? '').trim().toLowerCase();
-  if (autoGenerateEmail) {
-    const namePrefix = normalizedEmailPart(cleanName);
-    if (!namePrefix || !parentEmailPrefix) throw new Error('A name and parent email are required to generate the student email.');
-    const base = `${namePrefix}-${parentEmailPrefix}`;
-    cleanEmail = `${base}@examifying.com`;
-    let suffix = 2;
-    while ((await getDocs(query(collection(db, collections.users), where('emailLowercase', '==', cleanEmail), limit(1)))).size) {
-      cleanEmail = `${base}-${suffix}@examifying.com`;
-      suffix += 1;
-      if (suffix > 100) throw new Error('Could not generate a unique student email. Enter an email address instead.');
-    }
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) throw new Error('Enter a valid student email or choose automatic email generation.');
-  if ((await getDocs(query(collection(db, collections.users), where('emailLowercase', '==', cleanEmail), limit(1)))).size) {
-    throw new Error('A profile already uses this email. Link that student instead or choose another email.');
-  }
-  const studentRef = doc(collection(db, collections.users));
-  const profile = {
-    uid: studentRef.id,
-    role: 'student',
+  if (!functions) throw new Error('Firebase Functions are not configured to create a managed student.');
+  const result = await httpsCallable(functions, 'createManagedStudentProfile')({
     displayName: cleanName,
-    email: cleanEmail,
-    emailLowercase: cleanEmail,
     grade: cleanGrade,
     province: cleanProvince,
     school: cleanSchool,
     whatsappNumber: cleanWhatsAppNumber,
-    parentId,
-    isManagedStudent: true,
-    authUserExists: false,
-    profileCompletionStatus: 'unpaid_incomplete',
-    paymentCompleted: false,
-    subscriptionStatus: 'pending',
-    previousYearMark: 0,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  await setDoc(studentRef, profile);
-  return profile;
+    email: String(email ?? '').trim().toLowerCase(),
+    autoGenerateEmail: autoGenerateEmail === true,
+  });
+  return { ...result.data, uid: result.data.uid || result.data.id, parentId };
 };
 
 export const changeStudentGradeForParent = async ({ studentId, newGrade, restoreSubjectInstanceIds = [] }) => {

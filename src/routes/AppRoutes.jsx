@@ -13,6 +13,7 @@ const lazyNamed = (loader, exportName) => lazy(() => loader().then((module) => (
 const PortalHomePage = lazyNamed(() => import('../pages/PortalHomePage'), 'PortalHomePage');
 const LoginPage = lazyNamed(() => import('../pages/auth/LoginPage'), 'LoginPage');
 const SignupPage = lazyNamed(() => import('../pages/auth/SignupPage'), 'SignupPage');
+const BakayiseCallbackPage = lazyNamed(() => import('../pages/auth/BakayiseCallbackPage'), 'BakayiseCallbackPage');
 const StudentDashboardPage = lazyNamed(() => import('../pages/student/StudentDashboardPage'), 'StudentDashboardPage');
 const StudentExercisesPage = lazyNamed(() => import('../pages/student/StudentExercisesPage'), 'StudentExercisesPage');
 const StudentLessonsPage = lazyNamed(() => import('../pages/student/StudentLessonsPage'), 'StudentLessonsPage');
@@ -66,10 +67,16 @@ export const AppRoutes = () => {
         : location.pathname.startsWith('/parent') ? '/parent'
           : location.pathname.startsWith('/admin') ? '/admin' : '/';
 
+  if (new URLSearchParams(location.search).get('bakayiseAccountAction') === 'link'
+    && location.pathname !== '/login') {
+    return <Navigate to={`/login${location.search}`} replace />;
+  }
+
   return (
     <AppRouteErrorBoundary key={location.pathname} onGoHome={() => navigate(homePath)}>
       <Suspense fallback={<ExamifyingLoader />}>
     <Routes>
+    <Route path="/auth/bakayise/callback" element={<BakayiseCallbackPage />} />
     <Route element={<MarketingLayout />}>
       <Route path="/" element={<PortalHomePage />} />
       <Route path="/login" element={<LoginPage />} />

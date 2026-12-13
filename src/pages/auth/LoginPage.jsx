@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { Logo } from '../../components/common/Logo';
@@ -9,7 +9,7 @@ import { getPortal, getPortalConfig, getPortalForProfile, getPortalSiteUrl, getS
 export const LoginPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, loginWithGoogle, logout } = useAuth();
+  const { login, loginWithGoogle, logout, beginBakayiseSignIn, beginBakayiseLink } = useAuth();
   const { runOperation } = useOperationStatus();
   const [form, setForm] = useState({ email: '', password: '' });
   const [status, setStatus] = useState('');
@@ -20,8 +20,9 @@ export const LoginPage = () => {
   const signupParams = new URLSearchParams(location.search);
   if (signupParams.has('discountCode')) signupParams.set('checkout', '1');
   const signupPath = getSignupPathForPortal(portal, signupParams.toString());
+  const isLinkIntent = signupParams.get('bakayiseAccountAction') === 'link';
 
-  const redirectByRole = (profile) => {
+  const redirectByRole = useCallback((profile) => {
     const selection = new URLSearchParams(location.search);
     if (profile.accountSetupStatus === 'required') {
       navigate(profile.role === 'student' ? '/student/account-setup'
@@ -53,7 +54,7 @@ export const LoginPage = () => {
     }
     const target = getPortalForProfile(profile) === 'teacher' ? '/teacher' : `/${profile.role}`;
     navigate(target);
-  };
+  }, [location.search, navigate]);
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -67,6 +68,10 @@ export const LoginPage = () => {
         await logout();
         setAccountPortal(correctPortal);
         setStatus(`This account does not have access to the ${portalConfig.label.toLowerCase()} site.`);
+        return;
+      }
+      if (isLinkIntent) {
+        await beginBakayiseLink();
         return;
       }
       redirectByRole(result.profile);
@@ -90,10 +95,27 @@ export const LoginPage = () => {
         setStatus(`This account does not have access to the ${portalConfig.label.toLowerCase()} site.`);
         return;
       }
+      if (isLinkIntent) {
+        await beginBakayiseLink();
+        return;
+      }
       redirectByRole(result.profile);
     } catch (error) {
       setStatus(error.message || 'Google sign in failed.');
     } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleBakayiseSignIn = async () => {
+    setIsLoggingIn(true);
+    setStatus('');
+    try {
+      const params = new URLSearchParams(location.search);
+      params.set('role', portalConfig.signupRole || 'student');
+      await beginBakayiseSignIn({ role: portalConfig.signupRole || '', returnTo: `${location.pathname}?${params.toString()}` });
+    } catch (error) {
+      setStatus(error?.message || 'Bakayise sign-in could not be started.');
       setIsLoggingIn(false);
     }
   };
@@ -107,6 +129,9 @@ export const LoginPage = () => {
           <p className="mt-2 text-sm text-slate-400">Use the account linked to your {portalConfig.audience.toLowerCase()} access.</p>
           <Logo className="mt-4" />
         </div>
+        {!isLinkIntent ? <Link to="/login?bakayiseAccountAction=link" className="block rounded-xl border border-lime-400/30 bg-lime-400/5 p-3 text-sm font-semibold text-lime-200 hover:bg-lime-400/10">I already have an Examifying account — link it to Bakayise first</Link> : null}
+        {!isLinkIntent ? <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignIn()} disabled={isLoggingIn}>Continue with Bakayise</button> : null}
+        {isLinkIntent ? <p className="rounded-xl border border-slate-700 bg-slate-950/40 p-3 text-sm text-slate-300">Sign in again with your current Examifying method. We will freshly authenticate this exact Firebase account before linking Bakayise, keeping its UID, profile, parent/student relationships, and permissions.</p> : null}
         <GoogleSignInButton onClick={handleGoogleLogin} disabled={isLoggingIn}>{isLoggingIn ? 'Please wait…' : 'Continue with Google'}</GoogleSignInButton>
         <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500"><span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" /></div>
         <label className="block">

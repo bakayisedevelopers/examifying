@@ -45,7 +45,7 @@ service cloud.firestore {
           'subscriptionPlanName', 'subscriptionSubjectCount', 'subscriptionBillingPeriod',
           'subscriptionRenewalDate', 'latestPaymentReference', 'latestReference',
           'renewalDate', 'graceEndsAt', 'subject', 'subjects', 'grade',
-          'activeStaffIds', 'activeStudentIds', 'primaryTutorId'
+          'activeStaffIds', 'activeStudentIds', 'primaryTutorId', 'staffProfileReaders'
         ]) == false;
     }
     function validParentProfileUpdate(userId) {
@@ -186,13 +186,17 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if signedIn();
+      allow read: if signedIn() && (request.auth.uid == userId || resource.data.get('parentId', '') == request.auth.uid || isAdmin()
+        || (profile(request.auth.uid).get('role', '') in ['tutor', 'teacher']
+          && request.auth.uid in resource.data.get('staffProfileReaders', [])));
       allow create: if (signedIn() && request.auth.uid == userId
         && request.resource.data.uid == userId
         && request.resource.data.role in ['student', 'tutor', 'teacher', 'parent']
+        && !request.resource.data.keys().hasAny(['staffProfileReaders'])
         && (request.resource.data.role != 'student' || request.resource.data.paymentCompleted == false)
         ) || validManagedStudentCreate(userId);
-      allow update: if isAdmin() || validSelfProfileUpdate(userId) || validParentProfileUpdate(userId);
+      allow update: if (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['staffProfileReaders']))
+        || validSelfProfileUpdate(userId) || validParentProfileUpdate(userId);
       allow delete: if isAdmin();
 
       match /subjects/{subjectInstanceId} {

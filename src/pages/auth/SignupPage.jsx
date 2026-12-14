@@ -4,10 +4,9 @@ import { REGIONS, ROLES, SOUTH_AFRICAN_GRADES } from '../../lib/constants';
 import { useAuth } from '../../hooks/useAuth';
 import { useOperationStatus } from '../../hooks/useOperationStatus';
 import { Logo } from '../../components/common/Logo';
-import { GoogleSignInButton } from '../../components/common/GoogleSignInButton';
 import { normalizeWhatsAppNumber } from '../../utils/whatsapp';
 import { LEGAL_POLICY_VERSION } from '../../lib/legalPolicyVersion';
-import { getPortal, getPortalConfig, getPortalForProfile, getPortalSiteUrl, isProfileAllowedOnPortal } from '../../utils/portal';
+import { getPortal, getPortalConfig, getPortalForProfile } from '../../utils/portal';
 import { saveParentFamilyCheckoutDraft } from '../../services/parentFamilyService';
 import { decodeParentFamilyPlanDraft } from '../../utils/parentFamilyPlanDraft';
 
@@ -16,7 +15,7 @@ export const SignupPage = () => {
   const location = useLocation();
   const portal = getPortal();
   const portalConfig = getPortalConfig(portal);
-  const { register, registerWithGoogle, completeManagedStudentInvite, completeBakayiseSignup, beginBakayiseSignIn, user, profile, loading, logout, bakayiseIdentity } = useAuth();
+  const { completeManagedStudentInvite, completeBakayiseSignup, beginBakayiseSignIn, user, profile, loading, bakayiseIdentity } = useAuth();
   const { runOperation } = useOperationStatus();
   const [creating, setCreating] = useState(false);
 
@@ -24,8 +23,6 @@ export const SignupPage = () => {
 
   const [form, setForm] = useState({
     fullName: '',
-    email: '',
-    password: '',
     role: initialRole,
     grade: SOUTH_AFRICAN_GRADES[0],
     province: REGIONS[0],
@@ -35,7 +32,6 @@ export const SignupPage = () => {
   });
 
   const [status, setStatus] = useState('');
-  const [accountPortal, setAccountPortal] = useState(null);
   const pendingDiscountCode = new URLSearchParams(location.search).get('discountCode')?.toUpperCase() || '';
   const selectionParams = new URLSearchParams(location.search);
   const familyDraftId = selectionParams.get('familyDraftId') || '';
@@ -185,11 +181,8 @@ export const SignupPage = () => {
 
     try {
       const effectiveRole = form.role === 'teacher' ? ROLES.TUTOR : form.role;
-      const createAccount = pendingBakayiseSignup ? completeBakayiseSignup : register;
-      const result = await runOperation({ operationName: 'Creating your account', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => createAccount({
+      const result = await runOperation({ operationName: 'Creating your account', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => completeBakayiseSignup({
         fullName: form.fullName,
-        email: form.email,
-        password: form.password,
         role: effectiveRole,
         legalAcceptance: {
           termsAccepted: true,
@@ -248,47 +241,6 @@ export const SignupPage = () => {
     }
   };
 
-  const handleGoogleSignUp = async () => {
-    setCreating(true);
-    setStatus('');
-    setAccountPortal(null);
-    try {
-      if (form.role !== portalConfig.signupRole) throw new Error(`This site only creates ${portalConfig.label.toLowerCase()} accounts.`);
-      const result = await runOperation({ operationName: 'Creating your account with Google', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => registerWithGoogle({
-        role: form.role,
-        marketingEmailOptIn: form.marketingEmailOptIn,
-      }));
-      if (!isProfileAllowedOnPortal(result.profile, portal)) {
-        const correctPortal = getPortalForProfile(result.profile);
-        await logout();
-        setAccountPortal(correctPortal);
-        setStatus(`This Google account already belongs to the ${getPortalConfig(correctPortal).label.toLowerCase()} site.`);
-        return;
-      }
-      const createdProfile = result.profile;
-      if (createdProfile.accountSetupStatus === 'required') {
-        navigate(createdProfile.role === ROLES.STUDENT ? '/student/account-setup'
-          : getPortalForProfile(createdProfile) === 'teacher' ? '/teacher/account-setup' : '/tutor/account-setup');
-      } else if (createdProfile.role === ROLES.STUDENT) {
-        const selection = new URLSearchParams(location.search);
-        if (!selection.has('planId')) selection.set('planId', selection.has('discountCode') ? 'circle' : 'free');
-        if (!selection.has('billingPeriod')) selection.set('billingPeriod', 'monthly');
-        if (!selection.has('subjectCount')) selection.set('subjectCount', '1');
-        navigate(`/student/billing?${selection.toString()}`);
-      } else if (['tutor', 'teacher'].includes(createdProfile.role)) {
-        navigate(getPortalForProfile(createdProfile) === 'teacher' ? '/teacher/onboarding' : '/tutor/onboarding');
-      } else if (familyDraftId && createdProfile.role === ROLES.PARENT) {
-        setFamilyHandoffStatus('Account created. Saving the family plan…');
-      } else {
-        navigate('/parent');
-      }
-    } catch (error) {
-      setStatus(error.message || 'Google sign up failed.');
-    } finally {
-      setCreating(false);
-    }
-  };
-
   const handleManagedStudentInvite = async (event) => {
     event.preventDefault();
     setCreating(true);
@@ -333,6 +285,26 @@ export const SignupPage = () => {
     );
   }
 
+  if (!pendingBakayiseSignup) {
+    return (
+      <main className="mx-auto flex min-h-[calc(100vh-88px)] max-w-lg items-center justify-center px-4 py-12 lg:px-6">
+        <section className="panel w-full space-y-5 border border-slate-800 bg-slate-900/90 p-8 text-center shadow-2xl">
+          <Logo className="mx-auto" />
+          <p className="text-xs font-semibold uppercase tracking-[0.25em] text-lime-400">{portalConfig.label} portal</p>
+          <h1 className="text-2xl font-bold text-white">Create your Examifying account</h1>
+          <p className="text-sm leading-6 text-slate-300">Start with your shared account. After you return, Examifying will ask for the profile details needed for this portal.</p>
+          <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignUp()} disabled={creating}>
+            {creating ? 'Please wait…' : 'Create or use your shared account'}
+          </button>
+          {status ? <p role="alert" className="text-sm text-rose-300">{status}</p> : null}
+          <p className="text-xs leading-5 text-slate-400">Your sign-in details are managed in the shared account. Examifying keeps its own profile, role, and access checks.</p>
+          <p className="text-sm text-slate-400">Already have an account? <Link to={`/login${location.search}`} className="font-semibold text-lime-400 underline">Continue to your account</Link>.</p>
+          <p className="text-xs leading-5 text-slate-400">By continuing, you agree to the <Link to="/policies#terms" className="text-lime-400 underline">Terms of Use</Link> and acknowledge the <Link to="/policies#privacy" className="text-lime-400 underline">Privacy Policy</Link>.</p>
+        </section>
+      </main>
+    );
+  }
+
   return (
     <main className="mx-auto flex min-h-[calc(100vh-88px)] max-w-2xl items-center justify-center px-4 py-12 lg:px-6">
       <form onSubmit={handleSubmit} className="panel w-full grid gap-5 p-8 md:grid-cols-2 border border-slate-800 bg-slate-900/90 shadow-2xl">
@@ -358,31 +330,19 @@ export const SignupPage = () => {
             <span>Email me occasional discount offers and product updates. This is optional and off by default; your choice is saved when you sign up and can be changed later in Settings. Essential account and payment emails are separate.</span>
           </label>
           <p className="text-xs leading-5 text-slate-400">
-            By creating an account with email, Google, or Bakayise, you agree to Examifying{' '}
+            By creating your account, you agree to Examifying{' '}
             <Link to="/policies#terms" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Terms of Use</Link>,{' '}
             <Link to="/policies#refunds" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Refund Policy</Link>, and acknowledge our{' '}
             <Link to="/policies#privacy" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Privacy Policy</Link>.
           </p>
           {form.role === ROLES.STUDENT ? <p className="text-xs leading-5 text-slate-400">If a parent has already created a managed Examifying student profile for you, use the invitation link they sent; creating another account will not claim that profile. If you are under 18, your parent, legal guardian, or another competent person must have given the consent or other lawful basis required to process your information before you create an account.</p> : null}
-          {pendingBakayiseSignup ? <p className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-100">Bakayise sign-in is complete. Choose your Examifying profile details and account type to continue. Your Examifying role and access will be set here.</p> : <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignUp()} disabled={creating}>{creating ? 'Please wait…' : 'Continue with Bakayise'}</button>}
-          {!pendingBakayiseSignup ? <GoogleSignInButton onClick={handleGoogleSignUp} disabled={creating}>{creating ? 'Please wait…' : 'Sign up with Google'}</GoogleSignInButton> : null}
-          <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500"><span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" /></div>
+          <p className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-100">Your shared account is ready. Choose your Examifying profile details and account type to continue. Your Examifying role and access are managed here.</p>
         </div>
 
         <label className="block">
           <span className="label">Full name</span>
           <input className="input" value={form.fullName} onChange={handleChange('fullName')} required />
         </label>
-
-        {!pendingBakayiseSignup ? <label className="block">
-          <span className="label">Email</span>
-          <input type="email" className="input" value={form.email} onChange={handleChange('email')} required />
-        </label> : null}
-
-        {!pendingBakayiseSignup ? <label className="block">
-          <span className="label">Password</span>
-          <input type="password" className="input" value={form.password} onChange={handleChange('password')} required minLength={6} />
-        </label> : null}
 
         <div className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-4 text-sm text-lime-100">
           <span className="block text-xs font-semibold uppercase tracking-wide text-lime-300">Account type</span>
@@ -445,14 +405,12 @@ export const SignupPage = () => {
           <button
             type="submit"
             className="btn-primary w-full"
-            disabled={(form.fullName.trim() === '' || (!pendingBakayiseSignup && (form.email.trim() === '' || form.password.trim() === '')) || (form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim())) || creating}
+            disabled={(form.fullName.trim() === '' || (form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim())) || creating}
           >
             {creating ? 'Creating account...' : 'Create account'}
           </button>
 
           {status ? <p className="mt-3 text-sm text-rose-500">{status}</p> : null}
-          {accountPortal ? <a href={getPortalSiteUrl(accountPortal)} className="mt-3 block text-center text-sm font-semibold text-lime-400 hover:text-lime-300 hover:underline">Go to the {getPortalConfig(accountPortal).label.toLowerCase()} site</a> : null}
-
           <p className="mt-4 text-sm text-slate-400 text-center">
             Already have an account?{' '}
             <Link to={`/login${location.search}`} className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">

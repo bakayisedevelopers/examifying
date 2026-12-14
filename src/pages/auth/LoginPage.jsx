@@ -106,7 +106,7 @@ export const LoginPage = () => {
       params.set('role', portalConfig.signupRole || 'student');
       await beginBakayiseSignIn({ role: portalConfig.signupRole || '', returnTo: `${location.pathname}?${params.toString()}`, intent: 'signin' });
     } catch (error) {
-      setStatus(error?.message || 'Bakayise sign-in could not be started.');
+      setStatus(error?.message || 'Account access could not be started.');
       setIsLoggingIn(false);
     }
   };
@@ -120,7 +120,11 @@ export const LoginPage = () => {
           <p className="mt-2 text-sm text-slate-400">Use the account linked to your {portalConfig.audience.toLowerCase()} access.</p>
           <Logo className="mt-4" />
         </div>
-        <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignIn()} disabled={isLoggingIn}>Continue with Bakayise</button>
+        <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignIn()} disabled={isLoggingIn}>Continue to your account</button>
+        <p className="text-center text-xs text-slate-400">Your shared account is used across Bakayise products. Existing Examifying sessions connect automatically.</p>
+        <details className="rounded-xl border border-slate-700 bg-slate-950/30 p-4">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-300">Use an existing Examifying account</summary>
+          <div className="mt-4 space-y-4">
         <GoogleSignInButton onClick={handleGoogleLogin} disabled={isLoggingIn}>{isLoggingIn ? 'Please wait…' : 'Continue with Google'}</GoogleSignInButton>
         <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500"><span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" /></div>
         <label className="block">
@@ -148,6 +152,8 @@ export const LoginPage = () => {
         <button type="submit" className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-70" disabled={isLoggingIn}>
           {isLoggingIn ? 'Logging in...' : 'Login'}
         </button>
+          </div>
+        </details>
         {status ? <p className="text-sm text-rose-500">{status}</p> : null}
         {accountPortal ? (
           <a href={getPortalSiteUrl(accountPortal)} className="block text-center text-sm font-semibold text-lime-400 hover:text-lime-300 hover:underline">

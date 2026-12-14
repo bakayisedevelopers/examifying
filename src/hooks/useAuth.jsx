@@ -20,6 +20,7 @@ import { mockUsers } from '../data/mockData';
 import { getCachedStudentSubscriptionState, loadStudentSubscriptionState, setStudentSubscriptionState } from '../services/studentSubscriptionStateStore';
 import { reconcileProfileCompletion, updateProfileCompletionStatus } from '../services/profileOnboardingService';
 import { queryClient } from '../lib/queryClient';
+import { autoConnectBakayiseIdentity } from '../services/bakayiseAccountService';
 
 const AuthContext = createContext(null);
 
@@ -74,6 +75,7 @@ export const AuthProvider = ({ children }) => {
           getBakayiseIdentity(firebaseUser).catch(() => null),
         ]);
         const resolvedProfile = await resolveOnboardingProfile(profile);
+        if (resolvedProfile) autoConnectBakayiseIdentity({ user: firebaseUser });
         setState((current) => {
           if (!resolvedProfile && current.user?.uid === firebaseUser.uid && current.profile?.uid === firebaseUser.uid) {
             return { ...current, user: firebaseUser, bakayiseIdentity, loading: false, error: null };

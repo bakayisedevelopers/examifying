@@ -36,7 +36,7 @@ const createRandomState = () => {
 
 export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin' } = {}) => {
   if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
-  if (!isBakayiseBrokerConfigured) throw new Error('Bakayise sign-in is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
+  if (!isBakayiseBrokerConfigured) throw new Error('Shared account access is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   const state = createRandomState();
   const flowIntent = intent === 'signup' ? 'signup' : 'signin';
   sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo, intent: flowIntent, createdAt: Date.now() }));
@@ -71,20 +71,20 @@ export const consumeBakayiseCallback = async () => {
     && Number.isFinite(stateAge) && stateAge >= 0 && stateAge <= 5 * 60 * 1000);
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.hash}`);
   sessionStorage.removeItem(BAKAYISE_CALLBACK_STATE_KEY);
-  if (!stateMatches) throw new Error('Bakayise sign-in could not be verified. Start again from Examifying.');
-  if (!code) throw new Error('Bakayise did not return a sign-in code. Start again from Examifying.');
+  if (!stateMatches) throw new Error('The account handoff could not be verified. Start again from Examifying.');
+  if (!code) throw new Error('The shared account handoff did not return a code. Start again from Examifying.');
 
   const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
   const exchangeResult = await exchangeProductSignIn(code, existingProductIdToken);
   if (typeof exchangeResult?.customToken !== 'string' || !exchangeResult.customToken) {
-    throw new Error('Bakayise did not return an Examifying sign-in token. Start again or contact support.');
+    throw new Error('The shared account handoff did not return an Examifying session. Start again or contact support.');
   }
   const credential = await signInWithCustomToken(auth, exchangeResult.customToken);
   const profile = await getUserProfile(credential.user.uid);
   const bakayiseIdentity = await getBakayiseIdentity(credential.user);
   if (!bakayiseIdentity) {
     await signOut(auth);
-    throw new Error('The Bakayise sign-in token is missing its identity claims. No Examifying profile was created. Contact support.');
+    throw new Error('The account handoff is missing its identity claims. No Examifying profile was created. Contact support.');
   }
   return { user: credential.user, profile, bakayiseIdentity, intent: pending };
 };
@@ -97,7 +97,7 @@ export const loginWithEmail = async ({ email, password }) => {
     await signOut(auth);
     throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
   }
-  const bakayiseConnection = await autoConnectBakayiseIdentity({ user: credential.user, email, password });
+  const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
   return { user: credential.user, profile, bakayiseConnection };
 };
 
@@ -153,7 +153,7 @@ export const registerWithEmail = async ({ fullName, email, password, role, extra
       if (!functions) throw new Error('Firebase Functions are not configured. Tutor WhatsApp setup is temporarily unavailable.');
       await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: tutorWhatsAppNumber });
     }
-    const bakayiseConnection = await autoConnectBakayiseIdentity({ user: credential.user, email, password });
+    const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
     return { user: credential.user, profile, bakayiseConnection };
   } catch (error) {
     try {
@@ -218,10 +218,7 @@ export const registerWithGoogle = async ({ role, marketingEmailOptIn = false } =
     const profileSnapshot = await firebaseGetDoc(profileRef);
     const profile = profileSnapshot.exists() ? profileSnapshot.data() : null;
     if (!profile) throw new Error('Your Google account was signed in, but its Examify profile could not be loaded. Please try again.');
-    const bakayiseConnection = await autoConnectBakayiseIdentity({
-      user: credential.user,
-      googleCredential: GoogleAuthProvider.credentialFromResult(credential),
-    });
+    const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
     return { user: credential.user, profile, created, bakayiseConnection };
   } catch (error) {
     try {
@@ -235,13 +232,13 @@ export const registerWithGoogle = async ({ role, marketingEmailOptIn = false } =
 
 export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}, legalAcceptance } = {}) => {
   const user = auth?.currentUser;
-  if (!user || !db) throw new Error('Complete Bakayise sign-in before setting up your Examifying account.');
+  if (!user || !db) throw new Error('Continue through the shared account before setting up your Examifying account.');
   if (!['student', 'tutor', 'teacher', 'parent'].includes(role)) throw new Error('Choose a valid account type.');
   const signupRole = getPortalConfig(getPortal()).signupRole;
   const isTeacherPortalTutor = signupRole === 'teacher' && role === 'tutor' && extraProfile.isTeacher === true;
   if (role !== signupRole && !isTeacherPortalTutor) throw new Error('Choose the account type for this Examifying portal.');
   const bakayiseIdentity = await getBakayiseIdentity(user);
-  if (!bakayiseIdentity) throw new Error('This account has not completed the Bakayise sign-in flow.');
+  if (!bakayiseIdentity) throw new Error('This account has not completed the shared account handoff.');
   if (legalAcceptance?.termsAccepted !== true || legalAcceptance?.privacyNoticeAcknowledged !== true || !legalAcceptance?.version) {
     throw new Error('Please accept the current Terms of Use and acknowledge the Privacy Policy before creating an account.');
   }
@@ -326,10 +323,7 @@ export const signInWithGoogle = async () => {
     await signOut(auth);
     throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
   }
-  const bakayiseConnection = await autoConnectBakayiseIdentity({
-    user: credential.user,
-    googleCredential: GoogleAuthProvider.credentialFromResult(credential),
-  });
+  const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
   return { user: credential.user, profile, bakayiseConnection };
 };
 
@@ -351,11 +345,7 @@ export const completeManagedStudentInvite = async ({ token, email, password, dis
     await signOut(auth);
     throw new Error('The student account was created, but its profile could not be loaded. Sign in with the chosen email to continue.');
   }
-  const bakayiseConnection = await autoConnectBakayiseIdentity({
-    user: credential.user,
-    email: invitation.email || email.trim(),
-    password,
-  });
+  const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
   return { user: credential.user, profile, bakayiseConnection };
 };
 

@@ -1,14 +1,7 @@
 import { getApps, initializeApp } from 'firebase/app';
 import {
-  browserLocalPersistence,
-  createUserWithEmailAndPassword,
   getAuth,
-  sendEmailVerification,
-  setPersistence,
-  signInWithCredential,
-  signInWithEmailAndPassword,
   signOut,
-  updateProfile,
 } from 'firebase/auth';
 import { getFunctions, httpsCallable } from 'firebase/functions';
 
@@ -32,10 +25,13 @@ const centralApp = hasCentralFirebaseConfig
   : null;
 const centralFunctions = centralApp ? getFunctions(centralApp, 'us-central1') : null;
 export const isBakayiseBrokerConfigured = Boolean(centralFunctions);
+const connectedProductSessions = new Set();
+const connectingProductSessions = new Map();
+const attemptedProductSessions = new Map();
 
 const callCentralFunction = async (name, payload) => {
   if (!centralFunctions) {
-    throw new Error('Bakayise sign-in is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
+    throw new Error('Shared account access is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   }
   const response = await httpsCallable(centralFunctions, name)(payload);
   return response.data;
@@ -47,56 +43,27 @@ export const exchangeProductSignIn = (code, existingProductIdToken = '') => call
   ...(existingProductIdToken ? { existingProductIdToken } : {}),
 });
 
-function connectionWarning(error) {
-  const code = String(error?.code || '');
-  if (code === 'auth/email-already-in-use' || code === 'auth/account-exists-with-different-credential') {
-    return 'You are signed in to Examifying. Your Bakayise account uses a different sign-in method or password, so the accounts were not connected. Sign in to Bakayise with its existing method to resolve this.';
+export function autoConnectBakayiseIdentity({ user } = {}) {
+  if (!user?.uid || !user.email || !user.emailVerified || connectedProductSessions.has(user.uid)) {
+    return { connected: false, warning: '' };
   }
-  if (code === 'functions/already-exists') {
-    return 'You are signed in to Examifying, but this account is already connected to a different Bakayise identity. No product data was changed. Contact support to resolve it.';
-  }
-  return 'You are signed in to Examifying. Bakayise could not connect this account yet; it will retry the next time you sign in.';
-}
+  if (connectingProductSessions.has(user.uid)) return { connected: false, warning: '' };
+  const now = Date.now();
+  if (now - (attemptedProductSessions.get(user.uid) || 0) < 10_000) return { connected: false, warning: '' };
+  attemptedProductSessions.set(user.uid, now);
 
-export async function autoConnectBakayiseIdentity({ user, email = '', password = '', googleCredential = null } = {}) {
-  try {
-    if (!centralApp || !centralFunctions) throw new Error('Bakayise central configuration is unavailable.');
-    if (!user) throw new Error('The Examifying user is not signed in.');
-    const centralAuth = getAuth(centralApp);
-    await setPersistence(centralAuth, browserLocalPersistence);
-
-    if (googleCredential) {
-      await signInWithCredential(centralAuth, googleCredential);
-    } else {
-      if (!email.trim() || !password) throw new Error('The current sign-in credential is unavailable.');
-      try {
-        await signInWithEmailAndPassword(centralAuth, email.trim(), password);
-      } catch (signInError) {
-        if (!['auth/user-not-found', 'auth/invalid-credential'].includes(String(signInError?.code || ''))) throw signInError;
-        try {
-          const created = await createUserWithEmailAndPassword(centralAuth, email.trim(), password);
-          const displayName = user.displayName?.trim();
-          if (displayName) await updateProfile(created.user, { displayName });
-          await sendEmailVerification(created.user).catch(() => null);
-        } catch (createError) {
-          if (createError?.code === 'auth/email-already-in-use') throw createError;
-          throw createError;
-        }
-      }
+  const task = (async () => {
+    try {
+      if (!centralFunctions) return;
+      const productIdToken = await user.getIdToken(true);
+      const result = await callCentralFunction('connectAuthenticatedProductSession', { productId: PRODUCT_ID, productIdToken });
+      if (result?.connected) connectedProductSessions.add(user.uid);
+    } catch {
+      // This background migration must never interrupt existing Examifying access.
     }
-
-    const centralUser = centralAuth.currentUser;
-    if (!centralUser?.email || centralUser.email.trim().toLowerCase() !== String(user.email || '').trim().toLowerCase()) {
-      throw new Error('The signed-in Examifying and Bakayise accounts do not match.');
-    }
-
-    const productIdToken = await user.getIdToken(true);
-    await callCentralFunction('linkAuthenticatedProductAccount', { productId: PRODUCT_ID, productIdToken });
-    return { connected: true, warning: '' };
-  } catch (error) {
-    console.warn('Bakayise account connection did not complete.', error);
-    return { connected: false, warning: connectionWarning(error) };
-  }
+  })().finally(() => connectingProductSessions.delete(user.uid));
+  connectingProductSessions.set(user.uid, task);
+  return { connected: false, warning: '' };
 }
 
 export async function signOutBakayiseAccount() {

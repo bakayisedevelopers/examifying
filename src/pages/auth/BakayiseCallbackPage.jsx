@@ -45,7 +45,7 @@ const getDestination = (profile, search) => {
 export const BakayiseCallbackPage = () => {
   const navigate = useNavigate();
   const { completeBakayiseCallback, logout } = useAuth();
-  const [message, setMessage] = useState('Completing secure Bakayise sign-in…');
+  const [message, setMessage] = useState('Completing secure account access…');
   const [error, setError] = useState('');
   const [otherPortal, setOtherPortal] = useState(null);
   const task = useRef(null);
@@ -90,7 +90,7 @@ export const BakayiseCallbackPage = () => {
       navigate(`/signup?${search.toString()}`, { replace: true });
     }).catch((cause) => {
       setMessage('');
-      setError(cause?.message || 'Bakayise sign-in could not be completed. Return to Examifying and try again.');
+      setError(cause?.message || 'Account access could not be completed. Return to Examifying and try again.');
     });
   }, [completeBakayiseCallback, logout, navigate]);
 

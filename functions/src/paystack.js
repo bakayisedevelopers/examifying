@@ -5,6 +5,7 @@ import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { logger } from 'firebase-functions';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { getDb, admin } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { enqueueTaskOnce, stableTaskId } from './taskQueueUtils.js';
 import { getPaystackConfig } from './config.js';
 import { calculateSubscriptionQuote } from './subscriptionPricing.js';
@@ -687,7 +688,7 @@ const assertCanManageStudentSubscription = async ({ db, payerId, studentId }) =>
   const payer = payerSnapshot.data();
   const student = studentSnapshot.data();
   const isStudent = payerId === studentId && payer.role === 'student';
-  const isParent = payer.role === 'parent' && student.parentId === payerId;
+  const isParent = payer.role === 'parent' && isParentLinkedToStudent(student, payerId);
   if (!isStudent && !isParent) {
     throw new HttpsError('permission-denied', 'Only the student or their linked parent can manage this subscription.');
   }
@@ -695,8 +696,14 @@ const assertCanManageStudentSubscription = async ({ db, payerId, studentId }) =>
 };
 
 const getParentAuthorizationOptions = async ({ db, parentId }) => {
-  const students = await db.collection('users').where('parentId', '==', parentId).where('role', '==', 'student').get();
-  const authorizations = await Promise.all(students.docs.map(async (studentSnapshot) => {
+  const [legacyParents, sharedParents] = await Promise.all([
+    db.collection('users').where('parentId', '==', parentId).get(),
+    db.collection('users').where('parentIds', 'array-contains', parentId).get(),
+  ]);
+  const students = new Map([...legacyParents.docs, ...sharedParents.docs]
+    .filter((snapshot) => snapshot.data()?.role === 'student')
+    .map((snapshot) => [snapshot.id, snapshot]));
+  const authorizations = await Promise.all([...students.values()].map(async (studentSnapshot) => {
     const snapshot = await studentAuthorizationRef(db, studentSnapshot.id).get();
     if (!snapshot.exists) return null;
     const authorization = snapshot.data();
@@ -1685,7 +1692,7 @@ export const initializeFamilySubscriptionCheckout = onCall({ cpu: 'gcf_gen1', ti
   const studentById = new Map(userSnapshots.map((snapshot) => [snapshot.id, snapshot]));
   for (const selection of selections) {
     const studentSnapshot = studentById.get(selection.studentId);
-    if (!studentSnapshot.exists || studentSnapshot.data()?.role !== 'student' || studentSnapshot.data()?.parentId !== parentId) {
+    if (!studentSnapshot.exists || studentSnapshot.data()?.role !== 'student' || !isParentLinkedToStudent(studentSnapshot.data(), parentId)) {
       throw new HttpsError('permission-denied', 'Every selected student must be linked to your parent account.');
     }
     const subscriptionSnapshot = await studentSubscriptionRef(db, selection.studentId).get();

@@ -1,5 +1,6 @@
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { admin, getDb } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { calculateSubscriptionQuote } from './subscriptionPricing.js';
 import { calculateDiscount, getDiscountEligibilityError, getDiscountUseCounts, normalizeDiscountCode } from './discountCodesCore.js';
 import { normalizeFamilyDraftSlots } from './familyCheckoutCore.js';
@@ -73,7 +74,7 @@ export const attachStudentsToParentFamilyCheckoutDraft = onCall({ cpu: 'gcf_gen1
   }
   const refs = studentIds.map((studentId) => userRef(db, studentId));
   const snapshots = await Promise.all(refs.map((ref) => ref.get()));
-  if (snapshots.some((snapshot) => !snapshot.exists || snapshot.data()?.role !== 'student' || snapshot.data()?.parentId !== uid)) {
+  if (snapshots.some((snapshot) => !snapshot.exists || snapshot.data()?.role !== 'student' || !isParentLinkedToStudent(snapshot.data(), uid))) {
     throw new HttpsError('permission-denied', 'Every student must be linked to your parent account.');
   }
   const ref = draftRef(db, uid, draftId);

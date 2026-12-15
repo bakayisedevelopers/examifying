@@ -3,11 +3,13 @@ import { RouteDocumentTitle } from './components/common/RouteDocumentTitle';
 import { CookieConsentManager } from './components/privacy/CookieConsentManager';
 import { PortalAccessGuard } from './components/common/PortalAccessGuard';
 import { OperationStatusProvider } from './components/common/OperationStatusProvider';
+import { BakayiseCredentialMigrationNotice } from './components/common/BakayiseCredentialMigrationNotice';
 
 function App() {
   return (
     <OperationStatusProvider>
       <RouteDocumentTitle />
+      <BakayiseCredentialMigrationNotice />
       <PortalAccessGuard>
         <AppRoutes />
       </PortalAccessGuard>

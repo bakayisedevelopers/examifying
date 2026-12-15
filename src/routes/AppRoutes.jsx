@@ -14,6 +14,7 @@ const PortalHomePage = lazyNamed(() => import('../pages/PortalHomePage'), 'Porta
 const LoginPage = lazyNamed(() => import('../pages/auth/LoginPage'), 'LoginPage');
 const SignupPage = lazyNamed(() => import('../pages/auth/SignupPage'), 'SignupPage');
 const BakayiseCallbackPage = lazyNamed(() => import('../pages/auth/BakayiseCallbackPage'), 'BakayiseCallbackPage');
+const BakayiseMigrationCallbackPage = lazyNamed(() => import('../pages/auth/BakayiseMigrationCallbackPage'), 'BakayiseMigrationCallbackPage');
 const StudentDashboardPage = lazyNamed(() => import('../pages/student/StudentDashboardPage'), 'StudentDashboardPage');
 const StudentExercisesPage = lazyNamed(() => import('../pages/student/StudentExercisesPage'), 'StudentExercisesPage');
 const StudentLessonsPage = lazyNamed(() => import('../pages/student/StudentLessonsPage'), 'StudentLessonsPage');
@@ -72,6 +73,7 @@ export const AppRoutes = () => {
       <Suspense fallback={<ExamifyingLoader />}>
     <Routes>
     <Route path="/auth/bakayise/callback" element={<BakayiseCallbackPage />} />
+    <Route path="/auth/bakayise/migration-callback" element={<BakayiseMigrationCallbackPage />} />
     <Route element={<MarketingLayout />}>
       <Route path="/" element={<PortalHomePage />} />
       <Route path="/login" element={<LoginPage />} />

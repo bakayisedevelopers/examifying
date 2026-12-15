@@ -1,20 +1,48 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    function profilePath(uid) { return /databases/$(database)/documents/users/$(uid); }
     function profile(uid) { return get(/databases/$(database)/documents/users/$(uid)).data; }
+    function hasBakayiseIdentity() {
+      return request.auth != null
+        && request.auth.token.get('bakayiseUid', '') is string
+        && request.auth.token.get('bakayiseUid', '') != '';
+    }
+    function hasNoBakayiseProfileLink(uid) {
+      return !profile(uid).keys().hasAny(['bakayiseUid'])
+        || profile(uid).get('bakayiseUid', null) == null
+        || profile(uid).get('bakayiseUid', '') == '';
+    }
+    function signedIn() {
+      return request.auth != null && (
+        (hasBakayiseIdentity()
+          && (!exists(profilePath(request.auth.uid))
+            || hasNoBakayiseProfileLink(request.auth.uid)
+            || profile(request.auth.uid).bakayiseUid == request.auth.token.bakayiseUid))
+        || (!hasBakayiseIdentity()
+          && exists(profilePath(request.auth.uid))
+          && hasNoBakayiseProfileLink(request.auth.uid))
+      );
+    }
     function isAdmin() { return signedIn() && profile(request.auth.uid).role == 'admin'; }
-    function isParentOf(studentId) { return signedIn() && profile(studentId).get('parentId', '') == request.auth.uid; }
+    function isParentOf(studentId) {
+      return signedIn() && (
+        profile(studentId).get('parentId', '') == request.auth.uid
+        || request.auth.uid in profile(studentId).get('parentIds', [])
+      );
+    }
     function validManagedStudentCreate(userId) {
       return signedIn() && profile(request.auth.uid).role == 'parent'
         && request.resource.data.keys().hasOnly([
-          'uid', 'role', 'displayName', 'email', 'emailLowercase', 'grade', 'province', 'school', 'whatsappNumber', 'parentId',
+          'uid', 'role', 'displayName', 'email', 'emailLowercase', 'grade', 'province', 'school', 'whatsappNumber', 'parentId', 'parentIds',
           'isManagedStudent', 'authUserExists', 'profileCompletionStatus', 'paymentCompleted',
           'subscriptionStatus', 'previousYearMark', 'createdAt', 'updatedAt'
         ])
         && request.resource.data.uid == userId
         && request.resource.data.role == 'student'
         && request.resource.data.parentId == request.auth.uid
+        && request.resource.data.parentIds is list
+        && request.resource.data.parentIds.hasAll([request.auth.uid])
         && request.resource.data.isManagedStudent == true
         && request.resource.data.authUserExists == false
         && request.resource.data.displayName is string
@@ -36,12 +64,25 @@ service cloud.firestore {
         && request.resource.data.previousYearMark == 0;
     }
     function validSelfProfileUpdate(userId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
       return signedIn() && request.auth.uid == userId
         && request.resource.data.uid == resource.data.uid
-        && request.resource.data.email == resource.data.email
+        && (request.resource.data.email == resource.data.email
+          || (hasBakayiseIdentity()
+            && request.resource.data.email == request.auth.token.get('bakayiseEmail', '')))
+        && (request.resource.data.emailLowercase == resource.data.get('emailLowercase', '')
+          || (hasBakayiseIdentity()
+            && request.resource.data.emailLowercase == request.auth.token.get('bakayiseEmailLowercase', '')))
         && request.resource.data.role == resource.data.role
-        && request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'parentId', 'paymentCompleted', 'subscriptionStatus', 'subscriptionPlanId',
+        && (!changed.hasAny(['bakayiseUid'])
+          || (hasBakayiseIdentity()
+            && request.resource.data.get('bakayiseUid', '') == request.auth.token.bakayiseUid
+            && (!resource.data.keys().hasAny(['bakayiseUid'])
+              || resource.data.get('bakayiseUid', null) == null
+              || resource.data.get('bakayiseUid', '') == ''
+              || resource.data.bakayiseUid == request.auth.token.bakayiseUid)))
+        && changed.hasAny([
+          'parentId', 'parentIds', 'paymentCompleted', 'subscriptionStatus', 'subscriptionPlanId',
           'subscriptionPlanName', 'subscriptionSubjectCount', 'subscriptionBillingPeriod',
           'subscriptionRenewalDate', 'latestPaymentReference', 'latestReference',
           'renewalDate', 'graceEndsAt', 'subject', 'subjects', 'grade',
@@ -186,11 +227,18 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow read: if signedIn() && (request.auth.uid == userId || resource.data.get('parentId', '') == request.auth.uid || isAdmin()
-        || (profile(request.auth.uid).get('role', '') in ['tutor', 'teacher']
-          && request.auth.uid in resource.data.get('staffProfileReaders', [])));
+      // The owner may always read their own profile during legacy-account
+      // recovery. Product-data access and role checks still require signedIn().
+      allow read: if (request.auth != null && request.auth.uid == userId)
+        || (signedIn() && (isParentOf(userId) || isAdmin()
+          || (profile(request.auth.uid).get('role', '') in ['tutor', 'teacher']
+            && request.auth.uid in resource.data.get('staffProfileReaders', []))));
       allow create: if (signedIn() && request.auth.uid == userId
+        && hasBakayiseIdentity()
         && request.resource.data.uid == userId
+        && request.resource.data.get('bakayiseUid', '') == request.auth.token.bakayiseUid
+        && request.resource.data.email == request.auth.token.get('bakayiseEmail', '')
+        && request.resource.data.emailLowercase == request.auth.token.get('bakayiseEmailLowercase', '')
         && request.resource.data.role in ['student', 'tutor', 'teacher', 'parent']
         && !request.resource.data.keys().hasAny(['staffProfileReaders'])
         && (request.resource.data.role != 'student' || request.resource.data.paymentCompleted == false)

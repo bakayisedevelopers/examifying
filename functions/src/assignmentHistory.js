@@ -1,6 +1,8 @@
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
+import { createHash, randomBytes } from 'node:crypto';
 import { admin, getDb } from './admin.js';
+import { getLinkedParentIds, isParentLinkedToStudent } from './parentStudentAccess.js';
 import { calculateSubscriptionQuote } from './subscriptionPricing.js';
 import { getTutorSubjectsAutoGrantedByMarks, isSubjectAvailableForGrade, normalizeSupportedSubject } from './subjects.js';
 import { buildSubjectLessonQuota, releaseCancelledLessonQuota } from './lessonEntitlements.js';
@@ -52,7 +54,7 @@ const authorizeStudentChange = async ({ db, uid, studentId, student }) => {
   const actorSnapshot = await db.collection('users').doc(uid).get();
   const actor = actorSnapshot.exists ? actorSnapshot.data() : null;
   if ((uid === studentId && actor?.role === 'student')
-    || (actor?.role === 'parent' && student.parentId === uid)
+    || (actor?.role === 'parent' && isParentLinkedToStudent(student, uid))
     || actor?.role === 'admin') return actor;
   throw new HttpsError('permission-denied', 'Only the student, linked parent, or an admin can change subjects.');
 };
@@ -325,29 +327,159 @@ export const assignStudentToParent = onCall({ cpu: 'gcf_gen1' }, async (request)
     throw new HttpsError('permission-denied', 'Only a parent account can link a student.');
   }
 
-  let authUser;
-  try {
-    authUser = studentIdentifier.includes('@')
-      ? await admin.auth().getUserByEmail(studentIdentifier.toLowerCase())
-      : await admin.auth().getUser(studentIdentifier);
-  } catch (error) {
-    if (error?.code === 'auth/user-not-found' || error?.code === 'auth/invalid-uid') {
-      throw new HttpsError('not-found', 'Student not found. Check the email or account ID.');
+  if (studentIdentifier.startsWith('PLINK_')) {
+    const rawInviteCode = studentIdentifier.slice('PLINK_'.length);
+    if (!/^[A-Za-z0-9_-]{40,60}$/.test(rawInviteCode)) {
+      throw new HttpsError('invalid-argument', 'The parent invitation code is invalid.');
     }
-    throw error;
+    const inviteHash = createHash('sha256').update(rawInviteCode).digest('hex');
+    const inviteRef = db.collection('parentStudentLinkInvites').doc(inviteHash);
+    const outcome = await db.runTransaction(async (transaction) => {
+      const inviteSnapshot = await transaction.get(inviteRef);
+      if (!inviteSnapshot.exists) throw new HttpsError('not-found', 'The parent invitation code was not found.');
+      const invite = inviteSnapshot.data();
+      if (invite.status !== 'pending' || !invite.expiresAt?.toDate || invite.expiresAt.toDate() <= new Date()) {
+        throw new HttpsError('failed-precondition', 'This parent invitation has expired or has already been used.');
+      }
+      const studentRef = db.collection('users').doc(invite.studentId);
+      const studentSnapshot = await transaction.get(studentRef);
+      if (!studentSnapshot.exists || studentSnapshot.data()?.role !== 'student') {
+        throw new HttpsError('not-found', 'The invited student profile could not be found.');
+      }
+      const student = studentSnapshot.data();
+      if (!isParentLinkedToStudent(student, invite.createdByParentId)) {
+        throw new HttpsError('failed-precondition', 'The parent who created this invitation is no longer linked to the student.');
+      }
+      const parentIds = [...new Set([...getLinkedParentIds(student), parentId])];
+      transaction.update(studentRef, {
+        parentId: student.parentId || getLinkedParentIds(student)[0] || invite.createdByParentId,
+        parentIds,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      transaction.update(inviteRef, {
+        status: 'accepted', acceptedByParentId: parentId,
+        acceptedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+      return { studentId: invite.studentId, studentName: student.displayName || student.email || 'Student', parentIds };
+    });
+    return { success: true, ...outcome, parentId, parentCount: outcome.parentIds.length };
   }
-  const studentRef = db.collection('users').doc(authUser.uid);
+
+  let resolvedStudentId = '';
+  if (studentIdentifier.includes('@')) {
+    const email = studentIdentifier.toLowerCase();
+    const [lowercaseMatches, legacyEmailMatches] = await Promise.all([
+      db.collection('users').where('emailLowercase', '==', email).limit(2).get(),
+      db.collection('users').where('email', '==', email).limit(2).get(),
+    ]);
+    const matches = new Map([...lowercaseMatches.docs, ...legacyEmailMatches.docs]
+      .filter((snapshot) => snapshot.data()?.role === 'student')
+      .map((snapshot) => [snapshot.id, snapshot]));
+    if (matches.size > 1) throw new HttpsError('failed-precondition', 'More than one student profile uses this email. Link the student using their Examifying account ID.');
+    resolvedStudentId = matches.keys().next().value || '';
+    if (!resolvedStudentId) {
+      try {
+        resolvedStudentId = (await admin.auth().getUserByEmail(email)).uid;
+      } catch (error) {
+        if (error?.code !== 'auth/user-not-found') throw error;
+      }
+    }
+  } else {
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(studentIdentifier)) {
+      throw new HttpsError('invalid-argument', 'Enter a valid student email, account ID, or parent invitation code.');
+    }
+    const profileSnapshot = await db.collection('users').doc(studentIdentifier).get();
+    if (profileSnapshot.exists && profileSnapshot.data()?.role === 'student') resolvedStudentId = studentIdentifier;
+    if (!resolvedStudentId) {
+      try {
+        resolvedStudentId = (await admin.auth().getUser(studentIdentifier)).uid;
+      } catch (error) {
+        if (error?.code !== 'auth/user-not-found' && error?.code !== 'auth/invalid-uid') throw error;
+      }
+    }
+  }
+  if (!resolvedStudentId) throw new HttpsError('not-found', 'Student not found. Check the email or account ID.');
+  const studentRef = db.collection('users').doc(resolvedStudentId);
   const student = await db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(studentRef);
     if (!snapshot.exists || snapshot.data().role !== 'student') throw new HttpsError('not-found', 'Student profile not found.');
     const data = snapshot.data();
-    if (data.parentId && data.parentId !== parentId) {
-      throw new HttpsError('already-exists', 'This student is already linked to another parent.');
+    const existingParentIds = getLinkedParentIds(data);
+    if (existingParentIds.length > 0 && !existingParentIds.includes(parentId)) {
+      throw new HttpsError('failed-precondition', 'This student is linked to another parent. Ask a linked parent for an invitation code to connect your account.');
     }
-    transaction.update(studentRef, { parentId, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
-    return data;
+    const parentIds = [...new Set([...existingParentIds, parentId])];
+    transaction.update(studentRef, {
+      parentId: data.parentId || parentId,
+      parentIds,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ...data, parentIds };
   });
-  return { success: true, studentId: authUser.uid, parentId, studentName: student.displayName || student.email || 'Student' };
+  return { success: true, studentId: resolvedStudentId, parentId, parentCount: student.parentIds.length, studentName: student.displayName || student.email || 'Student' };
+});
+
+export const createParentStudentLinkInvite = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const parentId = requireUid(request);
+  const studentId = String(request.data?.studentId ?? '').trim();
+  if (!/^[A-Za-z0-9_-]{10,128}$/.test(studentId)) throw new HttpsError('invalid-argument', 'Choose a valid student profile.');
+  const db = getDb();
+  const [parentSnapshot, studentSnapshot] = await Promise.all([
+    db.collection('users').doc(parentId).get(),
+    db.collection('users').doc(studentId).get(),
+  ]);
+  const student = studentSnapshot.data();
+  if (!parentSnapshot.exists || parentSnapshot.data()?.role !== 'parent'
+    || !studentSnapshot.exists || student?.role !== 'student'
+    || !isParentLinkedToStudent(student, parentId)) {
+    throw new HttpsError('permission-denied', 'Only a linked parent can invite another parent to this student.');
+  }
+  const token = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  await db.collection('parentStudentLinkInvites').doc(tokenHash).create({
+    studentId,
+    createdByParentId: parentId,
+    status: 'pending',
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    expiresAt: admin.firestore.Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)),
+  });
+  return { studentId, code: `PLINK_${token}`, expiresInDays: 7 };
+});
+
+export const unlinkStudentFromParent = onCall({ cpu: 'gcf_gen1' }, async (request) => {
+  const parentId = requireUid(request);
+  const studentId = String(request.data?.studentId ?? '').trim();
+  if (!/^[A-Za-z0-9_-]{10,128}$/.test(studentId)) throw new HttpsError('invalid-argument', 'Choose a valid student profile.');
+  const db = getDb();
+  const studentRef = db.collection('users').doc(studentId);
+  const [parentSnapshot, studentSnapshot] = await Promise.all([
+    db.collection('users').doc(parentId).get(),
+    studentRef.get(),
+  ]);
+  if (!parentSnapshot.exists || parentSnapshot.data()?.role !== 'parent') {
+    throw new HttpsError('permission-denied', 'Only a parent can unlink a student.');
+  }
+  if (!studentSnapshot.exists || studentSnapshot.data()?.role !== 'student') {
+    throw new HttpsError('not-found', 'Student profile not found.');
+  }
+
+  const remainingParentIds = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(studentRef);
+    if (!snapshot.exists || snapshot.data()?.role !== 'student') throw new HttpsError('not-found', 'Student profile not found.');
+    const student = snapshot.data();
+    const parentIds = getLinkedParentIds(student);
+    if (!parentIds.includes(parentId)) throw new HttpsError('permission-denied', 'This student is not linked to your parent account.');
+    const remaining = parentIds.filter((linkedParentId) => linkedParentId !== parentId);
+    transaction.update(studentRef, {
+      parentIds: remaining,
+      ...(remaining.length
+        ? { parentId: student.parentId === parentId || !remaining.includes(student.parentId) ? remaining[0] : student.parentId }
+        : { parentId: admin.firestore.FieldValue.delete() }),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return remaining;
+  });
+  return { success: true, studentId, remainingParentCount: remainingParentIds.length };
 });
 
 export const assignStudentToTutor = onCall({ cpu: 'gcf_gen1' }, async (request) => {
@@ -547,7 +679,7 @@ export const getAssignedTutorProfile = onCall({ cpu: 'gcf_gen1' }, async (reques
   ]);
   const student = studentSnapshot.exists ? studentSnapshot.data() : null;
   const requester = requesterSnapshot.exists ? requesterSnapshot.data() : null;
-  const isLinkedParent = requester?.role === 'parent' && student?.parentId === uid;
+  const isLinkedParent = requester?.role === 'parent' && isParentLinkedToStudent(student, uid);
   if (!student || student.role !== 'student' || (uid !== studentId && requester?.role !== 'admin' && !isLinkedParent)) {
     throw new HttpsError('permission-denied', 'Only this student, their linked parent, or an admin can view the assigned tutor profile.');
   }

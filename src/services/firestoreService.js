@@ -65,6 +65,9 @@ import {
 
 const getDoc = (...args) => trackFirestoreRead('getDoc', () => firebaseGetDoc(...args));
 const getDocs = (...args) => trackFirestoreRead('getDocs', () => firebaseGetDocs(...args));
+const isParentLinkedToStudent = (student, parentId) => Boolean(parentId && (
+  student?.parentId === parentId || student?.parentIds?.includes?.(parentId)
+));
 const onSnapshot = (reference, ...args) => {
   const callbackIndex = args.findIndex((item) => typeof item === 'function' || typeof item?.next === 'function');
   if (callbackIndex === -1) return firebaseOnSnapshot(reference, ...args);
@@ -4143,6 +4146,16 @@ export const getActiveSubjectsForStudent = async (studentId) => {
   return [...new Set(episodes.map((item) => item.subjectKey).filter(Boolean))].sort();
 };
 
+export const getTutorDashboardStudentContexts = async (tutorId) => {
+  if (!tutorId) return [];
+  if (!isFirebaseConfigured) return mockStudentAssignments
+    .filter((item) => item.tutorId === tutorId)
+    .map((item) => ({ ...item, subject: item.subject ?? DEFAULT_SUBJECT }));
+  if (!functions) throw new Error('Firebase Functions are not configured to load tutor dashboard access.');
+  const result = await httpsCallable(functions, 'listTutorDashboardStudentContexts')({});
+  return Array.isArray(result.data) ? result.data : [];
+};
+
 export const getTutorAssignedStudentContexts = async (tutorId, studentId = null) => {
   if (!tutorId) return [];
   if (!isFirebaseConfigured) return mockStudentAssignments
@@ -4576,14 +4589,32 @@ export const assignStudentToParent = async ({ parentId, studentIdentifier }) => 
   return (await callable({ studentIdentifier })).data;
 };
 
+export const createParentStudentLinkInvite = async (studentId) => {
+  if (!isFirebaseConfigured || !functions) throw new Error('Firebase Functions are not configured to invite another parent.');
+  const callable = httpsCallable(functions, 'createParentStudentLinkInvite');
+  return (await callable({ studentId })).data;
+};
+
+export const unlinkStudentFromParent = async (studentId) => {
+  if (!isFirebaseConfigured || !functions) throw new Error('Firebase Functions are not configured to unlink a student.');
+  const callable = httpsCallable(functions, 'unlinkStudentFromParent');
+  return (await callable({ studentId })).data;
+};
+
 export const getStudentsForParent = async (parentId) => {
   if (!isFirebaseConfigured) {
     return []; // Empty for demo initially unless pushed to a mock array
   }
   ensureDb();
-  const q = query(collection(db, collections.users), where('parentId', '==', parentId), where('role', '==', 'student'));
-  const snapshot = await getDocs(q);
-  return snapshot.docs.map((docSnap) => ({ ...docSnap.data(), uid: docSnap.id }));
+  const users = collection(db, collections.users);
+  const [legacyParentIdSnapshot, parentIdsSnapshot] = await Promise.all([
+    getDocs(query(users, where('parentId', '==', parentId))),
+    getDocs(query(users, where('parentIds', 'array-contains', parentId))),
+  ]);
+  const snapshots = new Map([...legacyParentIdSnapshot.docs, ...parentIdsSnapshot.docs]
+    .filter((docSnap) => docSnap.data()?.role === 'student')
+    .map((docSnap) => [docSnap.id, docSnap]));
+  return [...snapshots.values()].map((docSnap) => ({ ...docSnap.data(), uid: docSnap.id }));
 };
 
 export const getParentStudentProfile = async ({ parentId, studentId }) => {
@@ -4593,7 +4624,7 @@ export const getParentStudentProfile = async ({ parentId, studentId }) => {
   const snapshot = await getDoc(doc(db, collections.users, studentId));
   if (!snapshot.exists()) return null;
   const student = { ...snapshot.data(), uid: snapshot.id };
-  if (student.role !== 'student' || student.parentId !== parentId) {
+  if (student.role !== 'student' || !isParentLinkedToStudent(student, parentId)) {
     throw new Error('This student is not linked to your parent account.');
   }
   return student;
@@ -4643,7 +4674,7 @@ export const updateStudentProfileByParent = async ({ parentId, studentId, update
   }
 
   const studentData = snapshot.data();
-  if (studentData.parentId !== parentId) {
+  if (!isParentLinkedToStudent(studentData, parentId)) {
     throw new Error('Unauthorized: You are not assigned to this student.');
   }
 

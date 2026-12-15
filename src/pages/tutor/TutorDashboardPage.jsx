@@ -6,7 +6,7 @@ import { LoadingState } from '../../components/common/LoadingState';
 import { SectionHeader } from '../../components/common/SectionHeader';
 import { useAuth } from '../../hooks/useAuth';
 import { useScreenLoadMetrics } from '../../hooks/useScreenLoadMetrics';
-import { getQuestionPapers, getStudentSubscriptionState, getTutorAssignedStudentContexts, getTutorLessonPresenceForContexts } from '../../services/firestoreService';
+import { getQuestionPapers, getStudentSubscriptionState, getTutorDashboardStudentContexts, getTutorLessonPresenceForContexts } from '../../services/firestoreService';
 import { DEFAULT_SUBJECT } from '../../lib/constants';
 import { getApprovedTutorSubjects, normalizeEligibleSubject } from '../../utils/tutorSubjects';
 import { useEffectiveRole } from '../../utils/effectiveRole';
@@ -69,7 +69,7 @@ export const TutorDashboardPage = () => {
     if (!profile?.uid) return;
     setReadinessLoading(true);
     try {
-      const studentRows = await getTutorAssignedStudentContexts(profile.uid);
+      const studentRows = await getTutorDashboardStudentContexts(profile.uid);
       setStudents(studentRows);
       if (!studentRows.length) {
         setLessons([]);

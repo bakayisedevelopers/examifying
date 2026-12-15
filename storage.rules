@@ -1,10 +1,36 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function signedIn() { return request.auth != null; }
-    function profile(uid) { return firestore.get(/databases/(default)/documents/users/$(uid)).data; }
+    function profilePath(uid) { return /databases/(default)/documents/users/$(uid); }
+    function profile(uid) { return firestore.get(profilePath(uid)).data; }
+    function hasBakayiseIdentity() {
+      return request.auth != null
+        && request.auth.token.get('bakayiseUid', '') is string
+        && request.auth.token.get('bakayiseUid', '') != '';
+    }
+    function hasNoBakayiseProfileLink(uid) {
+      return !firestore.get(profilePath(uid)).data.keys().hasAny(['bakayiseUid'])
+        || firestore.get(profilePath(uid)).data.get('bakayiseUid', null) == null
+        || firestore.get(profilePath(uid)).data.get('bakayiseUid', '') == '';
+    }
+    function signedIn() {
+      return request.auth != null && (
+        (hasBakayiseIdentity()
+          && (!firestore.exists(profilePath(request.auth.uid))
+            || hasNoBakayiseProfileLink(request.auth.uid)
+            || profile(request.auth.uid).bakayiseUid == request.auth.token.bakayiseUid))
+        || (!hasBakayiseIdentity()
+          && firestore.exists(profilePath(request.auth.uid))
+          && hasNoBakayiseProfileLink(request.auth.uid))
+      );
+    }
     function isAdmin() { return signedIn() && profile(request.auth.uid).role == 'admin'; }
-    function isParentOf(studentId) { return signedIn() && profile(studentId).get('parentId', '') == request.auth.uid; }
+    function isParentOf(studentId) {
+      return signedIn() && (
+        profile(studentId).get('parentId', '') == request.auth.uid
+        || request.auth.uid in profile(studentId).get('parentIds', [])
+      );
+    }
     function episode(studentId, subjectInstanceId) {
       return firestore.get(/databases/(default)/documents/users/$(studentId)/subjects/$(subjectInstanceId)).data;
     }

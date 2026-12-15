@@ -54,6 +54,13 @@ export const BakayiseCallbackPage = () => {
     if (task.current) return;
     task.current = completeBakayiseCallback().then(async (result) => {
       const portal = getPortal();
+      if (result.needsExistingAccountLink) {
+        navigate('/login?linkExisting=1', {
+          replace: true,
+          state: { bakayiseReturnTo: result.intent?.returnTo || '' },
+        });
+        return;
+      }
       if (result.profile) {
         if (!isProfileAllowedOnPortal(result.profile, portal)) {
           const profilePortal = getPortalForProfile(result.profile);
@@ -70,9 +77,10 @@ export const BakayiseCallbackPage = () => {
       }
 
       if (result.intent?.intent !== 'signup') {
-        await logout();
-        setMessage('');
-        setError('This Bakayise identity is not connected to an Examifying account. Sign in with your existing Examifying account, or start sign-up explicitly from the correct Examifying portal.');
+        navigate('/login?linkExisting=1', {
+          replace: true,
+          state: { bakayiseReturnTo: result.intent?.returnTo || '' },
+        });
         return;
       }
 
@@ -90,7 +98,12 @@ export const BakayiseCallbackPage = () => {
       navigate(`/signup?${search.toString()}`, { replace: true });
     }).catch((cause) => {
       setMessage('');
-      setError(cause?.message || 'Account access could not be completed. Return to Examifying and try again.');
+      const errorMessage = cause?.message || 'Account access could not be completed. Return to Examifying and try again.';
+      if (errorMessage.toLowerCase().includes('not connected to an existing account for this product')) {
+        navigate('/login?linkExisting=1', { replace: true });
+        return;
+      }
+      setError(errorMessage);
     });
   }, [completeBakayiseCallback, logout, navigate]);
 

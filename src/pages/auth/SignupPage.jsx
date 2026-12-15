@@ -18,6 +18,7 @@ export const SignupPage = () => {
   const { completeManagedStudentInvite, completeBakayiseSignup, beginBakayiseSignIn, user, profile, loading, bakayiseIdentity } = useAuth();
   const { runOperation } = useOperationStatus();
   const [creating, setCreating] = useState(false);
+  const [existingProfileNeedsLink, setExistingProfileNeedsLink] = useState(false);
 
   const initialRole = portalConfig.signupRole || ROLES.STUDENT;
 
@@ -181,7 +182,11 @@ export const SignupPage = () => {
 
     try {
       const effectiveRole = form.role === 'teacher' ? ROLES.TUTOR : form.role;
-      const result = await runOperation({ operationName: 'Creating your account', successMessage: 'Your account was created.', autoDismissMs: 650 }, () => completeBakayiseSignup({
+      const result = await runOperation({
+        operationName: pendingBakayiseSignup ? 'Completing your Examifying account' : 'Creating your account',
+        successMessage: pendingBakayiseSignup ? 'Your Examifying account is complete.' : 'Your account was created.',
+        autoDismissMs: 650,
+      }, () => completeBakayiseSignup({
         fullName: form.fullName,
         role: effectiveRole,
         legalAcceptance: {
@@ -223,6 +228,7 @@ export const SignupPage = () => {
       }
     } catch (error) {
       setStatus(error.message || 'Registration failed');
+      setExistingProfileNeedsLink(error?.code === 'bakayise/existing-product-profile');
     } finally {
       setCreating(false);
     }
@@ -310,13 +316,14 @@ export const SignupPage = () => {
       <form onSubmit={handleSubmit} className="panel w-full grid gap-5 p-8 md:grid-cols-2 border border-slate-800 bg-slate-900/90 shadow-2xl">
         <div className="md:col-span-2">
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-lime-400">
-            Signup
+            Account setup
           </p>
           <h2 className="mt-2 text-2xl sm:text-3xl font-bold text-white">
-            Create your account
+            {pendingBakayiseSignup ? 'Complete your account' : 'Create your account'}
           </h2>
           <Logo className="mt-4" />
-          {pendingDiscountCode ? <p className="mt-4 rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-200">Discount code <span className="font-mono font-bold">{pendingDiscountCode}</span> will be checked securely in checkout after account creation.</p> : null}
+          {pendingBakayiseSignup ? <p className="mt-3 text-sm leading-6 text-slate-300">Your Bakayise account is ready. Complete your Examifying account by filling in the details below.</p> : null}
+          {pendingDiscountCode ? <p className="mt-4 rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-200">Discount code <span className="font-mono font-bold">{pendingDiscountCode}</span> will be checked securely in checkout after account setup.</p> : null}
         </div>
 
         <div className="md:col-span-2 space-y-4">
@@ -330,21 +337,18 @@ export const SignupPage = () => {
             <span>Email me occasional discount offers and product updates. This is optional and off by default; your choice is saved when you sign up and can be changed later in Settings. Essential account and payment emails are separate.</span>
           </label>
           <p className="text-xs leading-5 text-slate-400">
-            By creating your account, you agree to Examifying{' '}
+            By {pendingBakayiseSignup ? 'completing your account' : 'creating your account'}, you agree to Examifying{' '}
             <Link to="/policies#terms" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Terms of Use</Link>,{' '}
             <Link to="/policies#refunds" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Refund Policy</Link>, and acknowledge our{' '}
             <Link to="/policies#privacy" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Privacy Policy</Link>.
           </p>
           {form.role === ROLES.STUDENT ? <p className="text-xs leading-5 text-slate-400">If a parent has already created a managed Examifying student profile for you, use the invitation link they sent; creating another account will not claim that profile. If you are under 18, your parent, legal guardian, or another competent person must have given the consent or other lawful basis required to process your information before you create an account.</p> : null}
-          <p className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-100">Your shared account is ready. Choose your Examifying profile details and account type to continue. Your Examifying role and access are managed here.</p>
+          <p className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-3 text-sm text-lime-100">
+            Bakayise manages your name and email{bakayiseIdentity?.displayName ? ` (${bakayiseIdentity.displayName})` : ''}{bakayiseIdentity?.email ? ` · ${bakayiseIdentity.email}` : ''}. Choose the Examifying details for this profile. Your Examifying role and access are managed here.
+          </p>
         </div>
 
-        <label className="block">
-          <span className="label">Full name</span>
-          <input className="input" value={form.fullName} onChange={handleChange('fullName')} required />
-        </label>
-
-        <div className="rounded-xl border border-lime-400/20 bg-lime-400/5 p-4 text-sm text-lime-100">
+        <div className="md:col-span-2 rounded-xl border border-lime-400/20 bg-lime-400/5 p-4 text-sm text-lime-100">
           <span className="block text-xs font-semibold uppercase tracking-wide text-lime-300">Account type</span>
           <span className="mt-1 block font-semibold">{portalConfig.label} account</span>
         </div>
@@ -405,12 +409,23 @@ export const SignupPage = () => {
           <button
             type="submit"
             className="btn-primary w-full"
-            disabled={(form.fullName.trim() === '' || (form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim())) || creating}
+            disabled={(form.role === ROLES.STUDENT && (form.grade.trim() === 'Select Grade' || form.province.trim() === 'National' || !form.school.trim() || !form.whatsappNumber.trim())) || ([ROLES.TUTOR, 'teacher'].includes(form.role) && !form.whatsappNumber.trim()) || (form.role === 'teacher' && !form.school.trim()) || creating}
           >
-            {creating ? 'Creating account...' : 'Create account'}
+            {creating ? (pendingBakayiseSignup ? 'Saving your details…' : 'Creating account…') : (pendingBakayiseSignup ? 'Complete account' : 'Create account')}
           </button>
 
           {status ? <p className="mt-3 text-sm text-rose-500">{status}</p> : null}
+          {existingProfileNeedsLink ? (
+            <button
+              type="button"
+              className="btn-secondary mt-3 w-full"
+              onClick={() => navigate('/login?linkExisting=1', {
+                state: { bakayiseReturnTo: `${location.pathname}${location.search}` },
+              })}
+            >
+              Link my existing Examifying account
+            </button>
+          ) : null}
           <p className="mt-4 text-sm text-slate-400 text-center">
             Already have an account?{' '}
             <Link to={`/login${location.search}`} className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">

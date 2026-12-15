@@ -14,7 +14,6 @@ export const ProfilePersonalDetailsPage = ({ role }) => {
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [grade, setGrade] = useState(profile?.grade || SOUTH_AFRICAN_GRADES[0]);
   const [whatsappNumber, setWhatsAppNumber] = useState(profile?.whatsappNumber || '');
-  const [password, setPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
   const [historyCandidates, setHistoryCandidates] = useState([]);
@@ -90,13 +89,11 @@ export const ProfilePersonalDetailsPage = ({ role }) => {
           grade: role === ROLES.STUDENT ? grade : undefined,
           whatsappNumber: role === ROLES.STUDENT || isTutorRole ? whatsappNumber : undefined,
           role,
-          newPassword: password || undefined,
           restoreSubjectInstanceIds: role === ROLES.STUDENT ? selectedHistoryIds : [],
         });
         if (!isDemoMode) await refreshViewedProfile(profile.uid);
         return saved;
       });
-      setPassword('');
       const restored = result.gradeChangeResult?.restoredSubjects ?? [];
       setMessage(result.gradeChangeResult && !result.gradeChangeResult.unchanged
         ? `Grade changed to ${grade}. ${restored.length ? `${restored.join(', ')} topic history restored.` : 'No subject history was restored; add destination-grade subjects under Profile → Subjects.'}`
@@ -114,13 +111,14 @@ export const ProfilePersonalDetailsPage = ({ role }) => {
       <form onSubmit={handleSave} className="panel grid max-w-2xl gap-6 p-6">
         {message ? <div className="rounded-xl bg-brand-50 p-4 text-sm font-medium text-brand-700">{message}</div> : null}
         <label>
-          <span className="label">Full name</span>
+          <span className="label">{isParentWorkspace ? 'Student name' : 'Bakayise account name'}</span>
           <input className="input" value={displayName} onChange={(event) => setDisplayName(event.target.value)} required />
         </label>
         <label>
           <span className="label">Email</span>
           <input className="input" value={profile?.email ?? ''} disabled />
         </label>
+        {!isParentWorkspace ? <p className="text-xs leading-5 text-slate-500">Your name and sign-in details are managed by Bakayise and used across its products. Examifying keeps the role-specific information below.</p> : null}
         {role === ROLES.STUDENT ? (
           <>
             <label>
@@ -167,10 +165,7 @@ export const ProfilePersonalDetailsPage = ({ role }) => {
             <span className="mt-1 block text-xs text-slate-500">Enter an international number with its country code. Assigned students see this only for an upcoming online one-on-one lesson.</span>
           </label>
         ) : null}
-        {isParentWorkspace ? <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">You can update this child’s profile details here. Account security stays with the child’s sign-in account.</p> : <label>
-          <span className="label">New password</span>
-          <input type="password" minLength="6" className="input" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Leave blank to keep current password" />
-        </label>}
+        {isParentWorkspace ? <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">You can update this child’s profile details here. Account security stays with the child’s sign-in account.</p> : null}
         <button className="btn-primary w-full md:w-auto" disabled={saving}>{saving ? 'Saving...' : 'Save details'}</button>
       </form>
     </AppShell>

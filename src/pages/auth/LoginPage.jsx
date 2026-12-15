@@ -1,173 +1,375 @@
-import { useCallback, useState } from 'react';
-import { useLocation, useNavigate, Link } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { Logo } from '../../components/common/Logo';
 import { GoogleSignInButton } from '../../components/common/GoogleSignInButton';
-import { useOperationStatus } from '../../hooks/useOperationStatus';
-import { getPortal, getPortalConfig, getPortalForProfile, getPortalSiteUrl, getSignupPathForPortal, isProfileAllowedOnPortal } from '../../utils/portal';
+import {
+  resendExistingAccountVerificationEmail,
+  retryExistingAccountBakayiseMigration,
+} from '../../services/authService';
+import {
+  getPortal,
+  getPortalConfig,
+  getPortalForProfile,
+  getPortalSiteUrl,
+  getSignupPathForPortal,
+  isProfileAllowedOnPortal,
+} from '../../utils/portal';
+
+const getProfileDestination = (profile, search) => {
+  if (profile.accountSetupStatus === 'required') {
+    return profile.role === 'student' ? '/student/account-setup'
+      : getPortalForProfile(profile) === 'teacher' ? '/teacher/account-setup' : '/tutor/account-setup';
+  }
+  if (profile.role === 'student') {
+    if (profile.profileCompletionStatus === 'unpaid_incomplete') return `/student/billing${search}`;
+    if (profile.profileCompletionStatus === 'paid_incomplete') return '/student/onboarding';
+    if (['free', 'circle', 'personalized'].includes(new URLSearchParams(search).get('planId'))
+      || new URLSearchParams(search).has('discountCode')) return `/student/billing${search}`;
+  }
+  if (['tutor', 'teacher'].includes(profile.role) && profile.profileCompletionStatus !== 'completed') {
+    return getPortalForProfile(profile) === 'teacher' ? '/teacher/onboarding' : '/tutor/onboarding';
+  }
+  if (profile.role === 'parent' && new URLSearchParams(search).has('discountCode')) {
+    return `/parent?discountCode=${encodeURIComponent(new URLSearchParams(search).get('discountCode'))}`;
+  }
+  return getPortalForProfile(profile) === 'teacher' ? '/teacher' : `/${profile.role}`;
+};
 
 export const LoginPage = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, loginWithGoogle, logout, beginBakayiseSignIn } = useAuth();
-  const { runOperation } = useOperationStatus();
+  const { beginBakayiseSignIn, login, loginWithGoogle, logout, profile, bakayiseIdentity, loading } = useAuth();
   const [form, setForm] = useState({ email: '', password: '' });
   const [status, setStatus] = useState('');
   const [accountPortal, setAccountPortal] = useState(null);
+  const [emailVerificationPending, setEmailVerificationPending] = useState('');
+  const [verificationEmailSent, setVerificationEmailSent] = useState(false);
+  const [restorationRetryRequired, setRestorationRetryRequired] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const [isRedirecting, setIsRedirecting] = useState(false);
+  const legacyLoginRef = useRef(false);
   const portal = getPortal();
   const portalConfig = getPortalConfig(portal);
-  const signupParams = new URLSearchParams(location.search);
+  const routeParams = new URLSearchParams(location.search);
+  const isLinkingExistingAccount = routeParams.get('linkExisting') === '1';
+  routeParams.delete('linkExisting');
+  const linkReturnTo = typeof location.state?.bakayiseReturnTo === 'string' ? location.state.bakayiseReturnTo : '';
+  let preservedSearch = routeParams.size ? `?${routeParams.toString()}` : '';
+  if (isLinkingExistingAccount && linkReturnTo) {
+    try {
+      const returnUrl = new URL(linkReturnTo, window.location.origin);
+      if (returnUrl.origin === window.location.origin) preservedSearch = returnUrl.search;
+    } catch { /* Ignore an invalid return target and keep only local search state. */ }
+  }
+  const signupParams = new URLSearchParams(preservedSearch);
   if (signupParams.has('discountCode')) signupParams.set('checkout', '1');
   const signupPath = getSignupPathForPortal(portal, signupParams.toString());
 
-  const redirectByRole = useCallback((profile) => {
-    const selection = new URLSearchParams(location.search);
-    if (profile.accountSetupStatus === 'required') {
-      navigate(profile.role === 'student' ? '/student/account-setup'
-        : getPortalForProfile(profile) === 'teacher' ? '/teacher/account-setup' : '/tutor/account-setup');
-      return;
-    }
-    if (profile.role === 'student') {
-      if (profile.profileCompletionStatus === 'unpaid_incomplete') {
-        navigate(`/student/billing${selection.size ? `?${selection.toString()}` : ''}`);
-        return;
-      }
-      if (profile.profileCompletionStatus === 'paid_incomplete') {
-        navigate('/student/onboarding');
-        return;
-      }
-    }
-    if (['tutor', 'teacher'].includes(profile.role) && profile.profileCompletionStatus !== 'completed') {
-      navigate(getPortalForProfile(profile) === 'teacher' ? '/teacher/onboarding' : '/tutor/onboarding');
-      return;
-    }
-    const planId = selection.get('planId');
-    if (profile.role === 'student' && (['free', 'circle', 'personalized'].includes(planId) || selection.has('discountCode'))) {
-      navigate(`/student/billing?${selection.toString()}`);
-      return;
-    }
-    if (profile.role === 'parent' && selection.get('discountCode')) {
-      navigate(`/parent?discountCode=${encodeURIComponent(selection.get('discountCode'))}`);
-      return;
-    }
-    const target = getPortalForProfile(profile) === 'teacher' ? '/teacher' : `/${profile.role}`;
-    navigate(target);
-  }, [location.search, navigate]);
+  useEffect(() => {
+    if (isLinkingExistingAccount && profile && !bakayiseIdentity) return;
+    if (!profile || legacyLoginRef.current) return;
+    navigate(getProfileDestination(profile, preservedSearch), { replace: true });
+  }, [bakayiseIdentity, isLinkingExistingAccount, navigate, preservedSearch, profile]);
 
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    setIsLoggingIn(true);
+  const startCentralSignIn = async (intent) => {
+    legacyLoginRef.current = false;
+    setIsRedirecting(true);
     setStatus('');
     setAccountPortal(null);
-    try {
-      const result = await runOperation({ operationName: 'Signing in', successMessage: 'Signed in successfully.', autoDismissMs: 650 }, () => login(form));
-      if (!isProfileAllowedOnPortal(result.profile, portal)) {
-        const correctPortal = getPortalForProfile(result.profile);
-        await logout();
-        setAccountPortal(correctPortal);
-        setStatus(`This account does not have access to the ${portalConfig.label.toLowerCase()} site.`);
-        return;
-      }
-      redirectByRole(result.profile);
-    } catch (error) {
-      setStatus(error.message);
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleGoogleLogin = async () => {
-    setIsLoggingIn(true);
-    setStatus('');
-    setAccountPortal(null);
-    try {
-      const result = await runOperation({ operationName: 'Signing in with Google', successMessage: 'Signed in successfully.', autoDismissMs: 650 }, loginWithGoogle);
-      if (!isProfileAllowedOnPortal(result.profile, portal)) {
-        const correctPortal = getPortalForProfile(result.profile);
-        await logout();
-        setAccountPortal(correctPortal);
-        setStatus(`This account does not have access to the ${portalConfig.label.toLowerCase()} site.`);
-        return;
-      }
-      redirectByRole(result.profile);
-    } catch (error) {
-      setStatus(error.message || 'Google sign in failed.');
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
-  const handleBakayiseSignIn = async () => {
-    setIsLoggingIn(true);
-    setStatus('');
+    setRestorationRetryRequired(false);
     try {
       const params = new URLSearchParams(location.search);
-      params.set('role', portalConfig.signupRole || 'student');
-      await beginBakayiseSignIn({ role: portalConfig.signupRole || '', returnTo: `${location.pathname}?${params.toString()}`, intent: 'signin' });
+      if (portalConfig.signupRole) params.set('role', portalConfig.signupRole);
+      const returnTo = `${location.pathname}${params.size ? `?${params.toString()}` : ''}`;
+      await beginBakayiseSignIn({
+        role: portalConfig.signupRole || '',
+        returnTo,
+        // The Central account page opens the form selected on this screen.
+        // A role-specific portal can be the first product a central-only
+        // account uses; the broker returns a mapped profile or starts setup.
+        intent,
+      });
     } catch (error) {
-      setStatus(error?.message || 'Account access could not be started.');
+      setStatus(error?.message || 'The Bakayise account page could not be opened.');
+      setIsRedirecting(false);
+    }
+  };
+
+  const finishExistingAccountSignIn = async (signIn) => {
+    legacyLoginRef.current = true;
+    setIsLoggingIn(true);
+    setStatus('');
+    setAccountPortal(null);
+    setEmailVerificationPending('');
+    setRestorationRetryRequired(false);
+    try {
+      const result = await signIn();
+      // The old product credential has served its purpose. Drop it from the
+      // form as soon as the local Examifying sign-in succeeds.
+      setForm((current) => ({ ...current, password: '' }));
+      if (!isProfileAllowedOnPortal(result.profile, portal)) {
+        const correctPortal = getPortalForProfile(result.profile);
+        await logout();
+        legacyLoginRef.current = false;
+        setAccountPortal(correctPortal);
+        setStatus(`This existing account belongs on the ${getPortalConfig(correctPortal).label.toLowerCase()} site.`);
+        return;
+      }
+      const connection = await result.bakayiseConnection;
+      if (connection?.verificationRequired) {
+        setEmailVerificationPending(connection.email || result.user.email || '');
+        setVerificationEmailSent(connection.verificationEmailSent === true);
+        setStatus(connection.warning || 'Verify your Examifying email, then return here and continue account restoration.');
+        return;
+      }
+      if (connection?.warning) {
+        setStatus(connection.warning);
+        setRestorationRetryRequired(true);
+        return;
+      }
+      navigate(getProfileDestination(result.profile, preservedSearch), { replace: true });
+    } catch (error) {
+      setStatus(error?.message || 'The existing Examifying account could not be opened.');
+      if (['permission-denied', 'firestore/permission-denied'].includes(error?.code)) {
+        setRestorationRetryRequired(true);
+      }
+    } finally {
+      setForm((current) => ({ ...current, password: '' }));
       setIsLoggingIn(false);
     }
+  };
+
+  const handleEmailSubmit = (event) => {
+    event.preventDefault();
+    const submittedForm = { ...form };
+    void finishExistingAccountSignIn(async () => {
+      try {
+        return await login({ ...submittedForm, linkExisting: isLinkingExistingAccount });
+      } finally {
+        submittedForm.password = '';
+      }
+    });
+  };
+
+  const handleGoogleSignIn = () => {
+    void finishExistingAccountSignIn(() => loginWithGoogle({ linkExisting: isLinkingExistingAccount }));
+  };
+
+  const handleEmailVerificationCheck = async () => {
+    setIsLoggingIn(true);
+    setStatus('Checking your verification…');
+    try {
+      const result = await retryExistingAccountBakayiseMigration({
+      });
+      if (!result.verified) {
+        setStatus(`Firebase has not confirmed verification for ${result.email || emailVerificationPending}. Open the email link, then check again.`);
+        return;
+      }
+      if (result.connection?.verificationRequired) {
+        setEmailVerificationPending(result.email || emailVerificationPending);
+        setVerificationEmailSent(result.connection.verificationEmailSent === true);
+        setStatus(result.connection.warning || 'The email is still awaiting verification.');
+        return;
+      }
+      if (result.connection?.warning) {
+        setEmailVerificationPending('');
+        setRestorationRetryRequired(true);
+        setStatus(result.connection.warning);
+        return;
+      }
+      setEmailVerificationPending('');
+      setRestorationRetryRequired(false);
+      navigate(getProfileDestination(result.profile || profile, preservedSearch), { replace: true });
+    } catch (error) {
+      setStatus(error?.message || 'The account could not be restored yet. Please try again.');
+      setRestorationRetryRequired(true);
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    setIsLoggingIn(true);
+    setStatus('Sending a new verification email…');
+    try {
+      const result = await resendExistingAccountVerificationEmail();
+      setVerificationEmailSent(!result.alreadyVerified);
+      setStatus(result.alreadyVerified
+        ? 'Firebase already shows this email as verified. Select “I’ve verified — continue”.'
+        : `A new verification email was sent to ${result.email}.`);
+    } catch (error) {
+      setStatus(error?.message || 'The verification email could not be sent. Please try again.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleRestorationRetry = async () => {
+    setIsLoggingIn(true);
+    setStatus('Retrying account restoration…');
+    try {
+      const result = await retryExistingAccountBakayiseMigration({
+      });
+      if (!result.verified) {
+        const verification = await resendExistingAccountVerificationEmail().catch(() => null);
+        setEmailVerificationPending(result.email || '');
+        setVerificationEmailSent(Boolean(verification && !verification.alreadyVerified));
+        setStatus(verification && !verification.alreadyVerified
+          ? `A verification email was sent to ${verification.email}. Verify it, then return here.`
+          : 'This existing account needs email verification before Bakayise can restore it.');
+        return;
+      }
+      if (result.connection?.verificationRequired) {
+        setEmailVerificationPending(result.email || '');
+        setVerificationEmailSent(result.connection.verificationEmailSent === true);
+        setStatus(result.connection.warning || 'Verify your email, then return here to continue.');
+        return;
+      }
+      if (result.connection?.warning) {
+        setStatus(result.connection.warning);
+        return;
+      }
+      setRestorationRetryRequired(false);
+      navigate(getProfileDestination(result.profile || profile, preservedSearch), { replace: true });
+    } catch (error) {
+      setStatus(error?.message || 'The account could not be restored yet. Please try again.');
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleCancelRestoration = async () => {
+    setEmailVerificationPending('');
+    setVerificationEmailSent(false);
+    setRestorationRetryRequired(false);
+    setStatus('');
+    await logout();
   };
 
   return (
     <main className="mx-auto flex min-h-[calc(100vh-88px)] max-w-lg items-center justify-center px-4 py-12 lg:px-6">
-      <form onSubmit={handleSubmit} className="panel w-full space-y-5 p-8 border border-slate-800 bg-slate-900/90 shadow-2xl">
+      <section className="panel w-full space-y-5 border border-slate-800 bg-slate-900/90 p-8 text-center shadow-2xl">
         <div>
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-lime-400">{portalConfig.label} portal</p>
-          <h2 className="mt-2 text-2xl sm:text-3xl font-bold text-white">Sign in to Examifying</h2>
-          <p className="mt-2 text-sm text-slate-400">Use the account linked to your {portalConfig.audience.toLowerCase()} access.</p>
-          <Logo className="mt-4" />
-        </div>
-        <button type="button" className="btn-secondary w-full" onClick={() => void handleBakayiseSignIn()} disabled={isLoggingIn}>Continue to your account</button>
-        <p className="text-center text-xs text-slate-400">Your shared account is used across Bakayise products. Existing Examifying sessions connect automatically.</p>
-        <details className="rounded-xl border border-slate-700 bg-slate-950/30 p-4">
-          <summary className="cursor-pointer text-sm font-semibold text-slate-300">Use an existing Examifying account</summary>
-          <div className="mt-4 space-y-4">
-        <GoogleSignInButton onClick={handleGoogleLogin} disabled={isLoggingIn}>{isLoggingIn ? 'Please wait…' : 'Continue with Google'}</GoogleSignInButton>
-        <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500"><span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" /></div>
-        <label className="block">
-          <span className="label">Email</span>
-          <input type="email" autoComplete="email" className="input" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} disabled={isLoggingIn} required />
-        </label>
-        <label className="block">
-          <span className="label">Password</span>
-          <input type="password" autoComplete="current-password" className="input" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} disabled={isLoggingIn} required />
-        </label>
-        <div className="flex items-start gap-3 text-xs sm:text-sm text-slate-400">
-          <p>
-            By logging in you agree to Examifying{' '}
-            <Link to="/policies#terms" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">
-              Terms of Use
-            </Link>,{' '}
-            <Link to="/policies#refunds" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">
-              Refund Policy
-            </Link>, and acknowledge our{' '}
-            <Link to="/policies#contact" className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">
-              Contact Information
-            </Link>.
+          <h1 className="mt-2 text-2xl font-bold text-white">Sign in</h1>
+          <p className="mt-2 text-sm leading-6 text-slate-400">
+            {isLinkingExistingAccount
+              ? 'Your Bakayise account is ready. Sign in to your existing Examifying account once to connect it and preserve its role and records. This will not create another profile.'
+              : 'Use your shared Bakayise account. You will return here after signing in or creating your account.'}
           </p>
+          <Logo className="mx-auto mt-4" />
         </div>
-        <button type="submit" className="btn-primary w-full disabled:cursor-not-allowed disabled:opacity-70" disabled={isLoggingIn}>
-          {isLoggingIn ? 'Logging in...' : 'Login'}
-        </button>
+        {!isLinkingExistingAccount ? <div className="flex flex-col gap-3 sm:flex-row">
+          <button
+            type="button"
+            className="btn-primary w-full sm:flex-1"
+            onClick={() => void startCentralSignIn('signin')}
+          disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}
+          >
+            {isRedirecting ? 'Opening account page…' : 'Sign in'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary w-full sm:flex-1"
+            onClick={() => void startCentralSignIn('signup')}
+          disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}
+          >
+            {isRedirecting ? 'Opening account page…' : 'Create account'}
+          </button>
+        </div> : null}
+        {!isLinkingExistingAccount ? <p className="text-center text-xs text-slate-400">
+          New accounts are created through Bakayise. Existing Examifying accounts can use the recovery option below.
+        </p> : null}
+        <details open={isLinkingExistingAccount} className="rounded-xl border border-slate-700 bg-slate-950/30 p-4 text-left">
+          <summary className="cursor-pointer text-sm font-semibold text-slate-300">
+            {isLinkingExistingAccount ? 'Connect my existing Examifying account' : 'I already had an Examifying account'}
+          </summary>
+          <div className="mt-4 space-y-4">
+            <p className="text-xs leading-5 text-slate-400">
+              Use the sign-in method for your existing Examifying account. Bakayise checks the Central account and Examifying session, then connects this same profile and role. Your Examifying data stays in place.
+            </p>
+            <GoogleSignInButton onClick={handleGoogleSignIn} disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}>
+              {isLoggingIn ? 'Please wait…' : 'Continue with Google'}
+            </GoogleSignInButton>
+            <div className="flex items-center gap-3 text-xs uppercase tracking-widest text-slate-500">
+              <span className="h-px flex-1 bg-slate-700" /><span>or use email</span><span className="h-px flex-1 bg-slate-700" />
+            </div>
+            <form onSubmit={handleEmailSubmit} className="space-y-4">
+              <label className="block">
+                <span className="label">Existing Examifying email</span>
+                <input
+                  type="email"
+                  autoComplete="email"
+                  className="input"
+                  value={form.email}
+                  onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))}
+                  disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}
+                  required
+                />
+              </label>
+              <label className="block">
+                <span className="label">Existing Examifying password</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  className="input"
+                  value={form.password}
+                  onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))}
+                  disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}
+                  required
+                />
+              </label>
+              <button type="submit" className="btn-secondary w-full" disabled={loading || isLoggingIn || isRedirecting || Boolean(emailVerificationPending)}>
+                {isLoggingIn ? 'Restoring account…' : 'Continue with existing account'}
+              </button>
+            </form>
           </div>
         </details>
-        {status ? <p className="text-sm text-rose-500">{status}</p> : null}
+        {isLinkingExistingAccount ? (
+          <button type="button" className="btn-secondary w-full" onClick={() => void handleCancelRestoration()} disabled={isLoggingIn}>
+            Cancel linking and sign out
+          </button>
+        ) : null}
+        {status ? <p role="alert" className="text-sm text-rose-300">{status}</p> : null}
+        {emailVerificationPending ? (
+          <div className="space-y-3 rounded-xl border border-amber-700/60 bg-amber-950/30 p-4 text-left">
+            <p className="text-sm leading-6 text-amber-100">
+              Your existing account needs email verification before Bakayise can restore it. {verificationEmailSent ? 'We sent a verification link to ' : 'Request a verification link for '}
+              <strong className="break-all">{emailVerificationPending}</strong>. Keep this page open, verify the email, then return here.
+            </p>
+            <button type="button" className="btn-primary w-full" onClick={() => void handleEmailVerificationCheck()} disabled={isLoggingIn}>
+              {isLoggingIn ? 'Checking…' : 'I’ve verified — continue'}
+            </button>
+            <button type="button" className="btn-secondary w-full" onClick={() => void handleResendVerification()} disabled={isLoggingIn}>
+              Resend verification email
+            </button>
+            <button type="button" className="btn-secondary w-full" onClick={() => void handleCancelRestoration()} disabled={isLoggingIn}>
+              Cancel and sign out
+            </button>
+          </div>
+        ) : null}
+        {restorationRetryRequired && !emailVerificationPending ? (
+          <button type="button" className="btn-secondary w-full" onClick={() => void handleRestorationRetry()} disabled={isLoggingIn}>
+            {isLoggingIn ? 'Restoring…' : 'Retry account restoration'}
+          </button>
+        ) : null}
         {accountPortal ? (
-          <a href={getPortalSiteUrl(accountPortal)} className="block text-center text-sm font-semibold text-lime-400 hover:text-lime-300 hover:underline">
+          <a href={getPortalSiteUrl(accountPortal)} className="block text-center text-sm font-semibold text-lime-400 hover:underline">
             Go to the {getPortalConfig(accountPortal).label.toLowerCase()} site
           </a>
         ) : null}
-        {signupPath ? (
-          <p className="text-sm text-slate-400 text-center">
-            Need an account? <Link to={signupPath} className="font-semibold text-lime-400 hover:text-lime-300 hover:underline">Create one</Link>.
+        {isLinkingExistingAccount ? null : signupPath ? (
+          <p className="text-sm text-slate-400">
+            Need an account? <Link to={signupPath} className="font-semibold text-lime-400 underline">Create one</Link>.
           </p>
         ) : (
-          <p className="text-sm text-slate-400 text-center">Administrator accounts are managed by the Examifying platform owner.</p>
+          <p className="text-sm text-slate-400">Administrator access is managed by the Examifying platform owner.</p>
         )}
-      </form>
+        <p className="text-xs leading-5 text-slate-500">
+          Examifying keeps its own profile, role, and access rules for each account.
+        </p>
+      </section>
     </main>
   );
 };

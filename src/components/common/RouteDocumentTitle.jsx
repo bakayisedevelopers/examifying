@@ -27,7 +27,7 @@ const getPageTitle = (pathname, role) => {
   if (!roleSegment) {
     if (pathname === '/') return 'Home';
     if (pathname === '/login') return 'Sign in';
-    if (pathname === '/signup') return 'Create account';
+    if (pathname === '/signup') return 'Complete account setup';
     if (pathname === '/policies') return 'Policies';
     return 'Examifying';
   }

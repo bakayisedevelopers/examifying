@@ -1,6 +1,7 @@
 import { onDocumentCreated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { logger } from 'firebase-functions';
 import { admin, getDb } from './admin.js';
+import { getLinkedParentIds } from './parentStudentAccess.js';
 import { queueBrandedEmail } from './resendEmail.js';
 import { isNotificationChannelEnabled } from './notificationPreferences.js';
 
@@ -37,7 +38,7 @@ export const getParentIdsForStudent = async (db, studentId) => {
   if (!studentId) return [];
   const studentSnap = await db.collection('users').doc(studentId).get();
   const student = studentSnap.exists ? studentSnap.data() : {};
-  return unique([student.parentId]);
+  return unique(getLinkedParentIds(student));
 };
 
 export const getTutorIdsForStudentSubject = async (db, studentId, subject) => {
@@ -427,7 +428,7 @@ export const notifyExerciseGenerationCompleted = onDocumentWritten(
     const episode = episodeSnapshot.data();
     const recipientIds = unique([
       studentId,
-      student.parentId,
+      ...getLinkedParentIds(student),
       episode.primaryTutorId,
       ...(Array.isArray(episode.activeStaffIds) ? episode.activeStaffIds : []),
     ]);
@@ -449,7 +450,7 @@ export const notifyExerciseGenerationCompleted = onDocumentWritten(
       eventId: after.generationRunId || event.id || `${studentId}-${subjectInstanceId}-${event.params.runId}`,
       contentFor: (profile) => {
         const isStudent = profile.uid === studentId;
-        const isParent = profile.uid === student.parentId;
+        const isParent = getLinkedParentIds(student).includes(profile.uid);
         return {
           subject: isStudent ? 'Your new exercises are ready' : `Exercises generated for ${studentName}`,
           heading: isStudent ? 'Your exercises are ready' : 'Exercise generation completed',

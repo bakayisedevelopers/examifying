@@ -1,15 +1,13 @@
 import {
   GoogleAuthProvider,
   signInWithCustomToken,
-  createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
+  sendEmailVerification,
   signOut,
   updateProfile,
-  updatePassword,
-  deleteUser,
 } from 'firebase/auth';
-import { deleteField, doc, getDoc as firebaseGetDoc, runTransaction, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc as firebaseGetDoc, runTransaction, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { httpsCallable } from 'firebase/functions';
 import { auth, db, functions, isFirebaseConfigured } from '../firebase/config';
 import { collections } from '../firebase/schema';
@@ -19,14 +17,26 @@ import { LEGAL_POLICY_VERSION } from '../lib/legalPolicyVersion';
 import { trackFirestoreRead } from './performanceTelemetry';
 import { redeemManagedStudentInvite as redeemManagedStudentInviteToken } from './parentFamilyService';
 import { getPortal, getPortalConfig } from '../utils/portal';
-import { autoConnectBakayiseIdentity, exchangeProductSignIn, isBakayiseBrokerConfigured, signOutBakayiseAccount } from './bakayiseAccountService';
+import {
+  autoConnectBakayiseIdentity,
+  cancelBakayiseSessionConnections,
+  centralAuth,
+  exchangeProductSignIn,
+  getBakayiseAccountProfile,
+  hasExistingExamifyingProfileForBakayiseIdentity,
+  isBakayiseBrokerConfigured,
+  persistBakayiseIdentityClaims,
+  signOutBakayiseAccount,
+  updateBakayiseDisplayName,
+} from './bakayiseAccountService';
 
-const provider = isFirebaseConfigured ? new GoogleAuthProvider() : null;
-provider?.addScope('email');
 const profileRequests = new Map();
 const BAKAYISE_CALLBACK_STATE_KEY = 'examifying-bakayise-callback-state';
+const BAKAYISE_CALLBACK_STATE_TTL_MS = 60 * 60 * 1000;
 const BAKAYISE_ACCOUNT_URL = 'https://bakayise.com/account';
 const BAKAYISE_PRODUCT_ID = 'bakayise-examifying';
+const googleProvider = isFirebaseConfigured ? new GoogleAuthProvider() : null;
+googleProvider?.addScope('email');
 
 const createRandomState = () => {
   if (!globalThis.crypto?.getRandomValues) throw new Error('Secure browser randomness is not available. Please use a supported browser.');
@@ -34,7 +44,7 @@ const createRandomState = () => {
   return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
 };
 
-export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin' } = {}) => {
+export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin', migration = false } = {}) => {
   if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
   if (!isBakayiseBrokerConfigured) throw new Error('Shared account access is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   const state = createRandomState();
@@ -45,6 +55,7 @@ export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin
   accountUrl.searchParams.set('state', state);
   accountUrl.searchParams.set('origin', window.location.origin);
   accountUrl.searchParams.set('intent', flowIntent);
+  if (migration) accountUrl.searchParams.set('migration', '1');
   window.location.assign(accountUrl.toString());
 };
 
@@ -56,6 +67,7 @@ export const getBakayiseIdentity = async (user) => {
     uid: claims.bakayiseUid,
     displayName: typeof claims.bakayiseDisplayName === 'string' ? claims.bakayiseDisplayName : '',
     email: typeof claims.bakayiseEmail === 'string' ? claims.bakayiseEmail : '',
+    photoURL: typeof claims.bakayisePhotoURL === 'string' ? claims.bakayisePhotoURL : '',
   };
 };
 
@@ -68,7 +80,7 @@ export const consumeBakayiseCallback = async () => {
   try { pending = JSON.parse(sessionStorage.getItem(BAKAYISE_CALLBACK_STATE_KEY) || 'null'); } catch { /* Treat malformed transient state as missing. */ }
   const stateAge = Date.now() - Number(pending?.createdAt || 0);
   const stateMatches = Boolean(pending?.state && returnedState && pending.state === returnedState
-    && Number.isFinite(stateAge) && stateAge >= 0 && stateAge <= 5 * 60 * 1000);
+    && Number.isFinite(stateAge) && stateAge >= 0 && stateAge <= BAKAYISE_CALLBACK_STATE_TTL_MS);
   window.history.replaceState(window.history.state, '', `${window.location.pathname}${window.location.hash}`);
   sessionStorage.removeItem(BAKAYISE_CALLBACK_STATE_KEY);
   if (!stateMatches) throw new Error('The account handoff could not be verified. Start again from Examifying.');
@@ -76,158 +88,116 @@ export const consumeBakayiseCallback = async () => {
 
   const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
   const exchangeResult = await exchangeProductSignIn(code, existingProductIdToken);
-  if (typeof exchangeResult?.customToken !== 'string' || !exchangeResult.customToken) {
+  if (exchangeResult?.linkRequired === true) {
+    if (!centralAuth || typeof exchangeResult?.centralCustomToken !== 'string'
+      || typeof exchangeResult?.centralUid !== 'string' || !exchangeResult.centralUid) {
+      throw new Error('Bakayise could not prepare the existing-account link. Start again from Examifying.');
+    }
+    const centralCredential = await signInWithCustomToken(centralAuth, exchangeResult.centralCustomToken);
+    if (centralCredential.user.uid !== exchangeResult.centralUid) {
+      await signOut(centralAuth);
+      throw new Error('The existing-account link returned a different Bakayise identity. Start again.');
+    }
+    return { user: null, profile: null, needsExistingAccountLink: true, centralUid: exchangeResult.centralUid, intent: pending };
+  }
+  if (typeof exchangeResult?.customToken !== 'string' || !exchangeResult.customToken
+    || typeof exchangeResult?.centralCustomToken !== 'string' || !exchangeResult.centralCustomToken
+    || typeof exchangeResult?.centralUid !== 'string' || !exchangeResult.centralUid) {
     throw new Error('The shared account handoff did not return an Examifying session. Start again or contact support.');
   }
+  if (!centralAuth) throw new Error('Bakayise account access is not configured for this Examifying build.');
+  const centralCredential = await signInWithCustomToken(centralAuth, exchangeResult.centralCustomToken);
+  if (centralCredential.user.uid !== exchangeResult.centralUid) {
+    await signOut(centralAuth);
+    throw new Error('The shared account handoff returned a different Bakayise identity. Start again.');
+  }
   const credential = await signInWithCustomToken(auth, exchangeResult.customToken);
-  const profile = await getUserProfile(credential.user.uid);
   const bakayiseIdentity = await getBakayiseIdentity(credential.user);
-  if (!bakayiseIdentity) {
+  if (!bakayiseIdentity || bakayiseIdentity.uid !== exchangeResult.centralUid) {
     await signOut(auth);
+    await signOut(centralAuth);
     throw new Error('The account handoff is missing its identity claims. No Examifying profile was created. Contact support.');
   }
-  return { user: credential.user, profile, bakayiseIdentity, intent: pending };
+  await persistBakayiseIdentityClaims(credential.user, bakayiseIdentity.uid);
+  const profile = await getUserProfile(credential.user.uid);
+  const centralProfile = await getBakayiseAccountProfile(bakayiseIdentity.uid).catch(() => null);
+  if (!profile && pending.intent === 'signup'
+    && await hasExistingExamifyingProfileForBakayiseIdentity(credential.user)) {
+    return {
+      user: null,
+      profile: null,
+      bakayiseIdentity,
+      centralProfile,
+      needsExistingAccountLink: true,
+      intent: pending,
+    };
+  }
+  return { user: credential.user, profile, bakayiseIdentity, centralProfile, intent: pending };
 };
 
-export const loginWithEmail = async ({ email, password }) => {
-  if (!auth) throw new Error('Firebase not configured. Please set up environment variables.');
-  const credential = await signInWithEmailAndPassword(auth, email, password);
+// Existing Examifying users can still use their former product sign-in during
+// migration. The profile stays on its current UID; Central connection starts
+// only after an explicit Central sign-in or the migration prompt.
+export const loginWithEmail = async ({ email, password, linkExisting = false }) => {
+  if (!auth) throw new Error('Examifying Firebase is not configured.');
+  const credential = await signInWithEmailAndPassword(auth, String(email || '').trim(), password);
   const profile = await getUserProfile(credential.user.uid);
   if (!profile) {
     await signOut(auth);
-    throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
+    throw new Error('This Examifying sign-in has no existing profile. Try the Bakayise account flow or contact support.');
   }
-  const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
-  return { user: credential.user, profile, bakayiseConnection };
+  const identity = await getBakayiseIdentity(credential.user).catch(() => null);
+  const bakayiseConnection = identity || (linkExisting && centralAuth?.currentUser)
+    ? autoConnectBakayiseIdentity({
+      user: credential.user,
+      interactive: true,
+      force: true,
+      allowLegacyAccountRemap: linkExisting,
+    })
+    : null;
+  return { user: credential.user, profile, bakayiseConnection, needsBakayiseMigration: !identity };
 };
 
-export const registerWithEmail = async ({ fullName, email, password, role, extraProfile = {}, legalAcceptance }) => {
-  if (!auth) throw new Error('Firebase not configured. Please set up environment variables.');
-  if (!['student', 'tutor', 'teacher', 'parent'].includes(role)) throw new Error('Choose a valid account type.');
-  if (legalAcceptance?.termsAccepted !== true || legalAcceptance?.privacyNoticeAcknowledged !== true
-    || !legalAcceptance?.version) {
-    throw new Error('Please accept the current Terms of Use and acknowledge the Privacy Policy before creating an account.');
-  }
-  const isTutorRole = role === 'tutor' || role === 'teacher';
-  const marketingEmailOptIn = extraProfile.marketingEmailOptIn === true;
-  const whatsappNumber = role === 'student' ? normalizeWhatsAppNumber(extraProfile.whatsappNumber) : '';
-  const tutorWhatsAppNumber = isTutorRole ? normalizeWhatsAppNumber(extraProfile.whatsappNumber) : '';
-  const safeExtraProfile = Object.fromEntries(Object.entries(extraProfile)
-    .filter(([key]) => key !== 'marketingEmailOptIn' && (!isTutorRole || key !== 'whatsappNumber')));
-  const studentDefaults = role === 'student'
-    ? {
-      paymentCompleted: false,
-      subscriptionStatus: 'pending',
-      profileCompletionStatus: 'unpaid_incomplete',
-    }
-    : {};
-
-  const credential = await createUserWithEmailAndPassword(auth, email.trim(), password);
-  const profile = Object.fromEntries(Object.entries({
-    ...safeExtraProfile,
-    ...studentDefaults,
-    uid: credential.user.uid,
-    email: credential.user.email || email.trim(),
-    emailLowercase: (credential.user.email || email.trim()).toLowerCase(),
-    displayName: fullName.trim(),
-    role,
-    accountSetupStatus: 'completed',
-    marketingEmailOptIn,
-    termsAccepted: true,
-    termsAcceptedAt: serverTimestamp(),
-    termsVersion: legalAcceptance.version,
-    privacyNoticeAcknowledged: true,
-    privacyNoticeAcknowledgedAt: serverTimestamp(),
-    privacyNoticeVersion: legalAcceptance.version,
-    ...(isTutorRole ? { subject: null, subjects: [] } : {}),
-    ...(isTutorRole ? { profileCompletionStatus: 'incomplete' } : {}),
-    isTeacher: role === 'teacher' || extraProfile.isTeacher === true || extraProfile.isTeacher === 'true',
-    createdAt: serverTimestamp(),
-    ...(role === 'student' ? { whatsappNumber } : {}),
-  }).filter(([, value]) => value !== undefined));
-
-  try {
-    await updateProfile(credential.user, { displayName: fullName.trim() });
-    await setDoc(doc(db, collections.users, credential.user.uid), profile);
-    if (isTutorRole) {
-      if (!functions) throw new Error('Firebase Functions are not configured. Tutor WhatsApp setup is temporarily unavailable.');
-      await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: tutorWhatsAppNumber });
-    }
-    const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
-    return { user: credential.user, profile, bakayiseConnection };
-  } catch (error) {
-    try {
-      await deleteUser(credential.user);
-    } catch {
-      // Preserve the original profile creation error if account cleanup also fails.
-    }
-    throw error;
-  }
-};
-
-export const registerWithGoogle = async ({ role, marketingEmailOptIn = false } = {}) => {
-  if (!auth || !db) throw new Error('Firebase is not configured. Please set up environment variables.');
-  if (!['student', 'tutor', 'teacher', 'parent'].includes(role)) throw new Error('Choose a valid account type.');
-
-  const credential = await signInWithPopup(auth, provider);
-  if (!credential.user.email) {
+export const signInWithGoogle = async ({ linkExisting = false } = {}) => {
+  if (!auth || !googleProvider) throw new Error('Examifying Firebase is not configured.');
+  const credential = await signInWithPopup(auth, googleProvider);
+  const profile = await getUserProfile(credential.user.uid);
+  if (!profile) {
     await signOut(auth);
-    throw new Error('Google did not provide an email address. Allow email sharing in Google and try again.');
+    throw new Error('This Google sign-in has no existing Examifying profile. New accounts must start through Bakayise.');
   }
-  const profileRef = doc(db, collections.users, credential.user.uid);
-  const effectiveRole = role === 'teacher' ? 'tutor' : role;
-  const isTeacher = role === 'teacher';
-  const setupRequired = ['student', 'tutor', 'teacher'].includes(role);
-  const initialProfile = {
-    uid: credential.user.uid,
-    email: credential.user.email || '',
-    emailLowercase: (credential.user.email || '').toLowerCase(),
-    displayName: credential.user.displayName?.trim() || '',
-    photoURL: credential.user.photoURL || '',
-    role: effectiveRole,
-    isTeacher,
-    accountSetupStatus: setupRequired ? 'required' : 'completed',
-    marketingEmailOptIn: marketingEmailOptIn === true,
-    termsAccepted: true,
-    termsAcceptedAt: serverTimestamp(),
-    termsVersion: LEGAL_POLICY_VERSION,
-    privacyNoticeAcknowledged: true,
-    privacyNoticeAcknowledgedAt: serverTimestamp(),
-    privacyNoticeVersion: LEGAL_POLICY_VERSION,
-    createdAt: serverTimestamp(),
-    ...(effectiveRole === 'student' ? {
-      paymentCompleted: false,
-      subscriptionStatus: 'pending',
-      profileCompletionStatus: 'unpaid_incomplete',
-    } : {}),
-    ...(effectiveRole === 'tutor' ? {
-      profileCompletionStatus: 'incomplete',
-      subject: null,
-      subjects: [],
-    } : {}),
-  };
+  const identity = await getBakayiseIdentity(credential.user).catch(() => null);
+  const bakayiseConnection = identity || (linkExisting && centralAuth?.currentUser)
+    ? autoConnectBakayiseIdentity({
+      user: credential.user,
+      interactive: true,
+      force: true,
+      allowLegacyAccountRemap: linkExisting,
+    })
+    : null;
+  return { user: credential.user, profile, bakayiseConnection, needsBakayiseMigration: !identity };
+};
 
-  try {
-    const created = await runTransaction(db, async (transaction) => {
-      const snapshot = await transaction.get(profileRef);
-      if (snapshot.exists()) return false;
-      transaction.set(profileRef, initialProfile);
-      return true;
-    });
-    profileRequests.delete(credential.user.uid);
-    const profileSnapshot = await firebaseGetDoc(profileRef);
-    const profile = profileSnapshot.exists() ? profileSnapshot.data() : null;
-    if (!profile) throw new Error('Your Google account was signed in, but its Examify profile could not be loaded. Please try again.');
-    const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
-    return { user: credential.user, profile, created, bakayiseConnection };
-  } catch (error) {
-    try {
-      await signOut(auth);
-    } catch {
-      // Keep the original profile creation error if sign-out also fails.
-    }
-    throw error;
-  }
+export const resendExistingAccountVerificationEmail = async () => {
+  const user = auth?.currentUser;
+  if (!user?.email) throw new Error('Sign in to your existing Examifying account before requesting email verification.');
+  if (user.emailVerified) return { email: user.email, alreadyVerified: true };
+  await sendEmailVerification(user);
+  return { email: user.email, alreadyVerified: false };
+};
+
+export const retryExistingAccountBakayiseMigration = async () => {
+  const user = auth?.currentUser;
+  if (!user) throw new Error('Sign in to your existing Examifying account before retrying migration.');
+  await user.reload();
+  await user.getIdToken(true);
+  const connection = await autoConnectBakayiseIdentity({
+    user,
+    interactive: true,
+    force: true,
+    allowLegacyAccountRemap: true,
+  });
+  return { verified: true, email: user.email || '', connection, profile: await getUserProfile(user.uid) };
 };
 
 export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}, legalAcceptance } = {}) => {
@@ -242,8 +212,14 @@ export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}
   if (legalAcceptance?.termsAccepted !== true || legalAcceptance?.privacyNoticeAcknowledged !== true || !legalAcceptance?.version) {
     throw new Error('Please accept the current Terms of Use and acknowledge the Privacy Policy before creating an account.');
   }
-  const cleanName = String(fullName || bakayiseIdentity.displayName || user.displayName || '').trim();
+  const centralProfile = await getBakayiseAccountProfile(bakayiseIdentity.uid).catch(() => null);
+  const cleanName = String(centralProfile?.displayName || bakayiseIdentity.displayName || fullName || user.displayName || '').trim();
   if (!cleanName) throw new Error('Enter your full name.');
+  if (await hasExistingExamifyingProfileForBakayiseIdentity(user)) {
+    const error = new Error('An Examifying profile already uses this Bakayise email. No new profile was created. Link your existing Examifying account first.');
+    error.code = 'bakayise/existing-product-profile';
+    throw error;
+  }
   const isTutorRole = role === 'tutor' || role === 'teacher';
   const email = user.email || bakayiseIdentity.email || '';
   const profileRef = doc(db, collections.users, user.uid);
@@ -261,6 +237,7 @@ export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}
     ...safeExtraProfile,
     ...studentDefaults,
     uid: user.uid,
+    bakayiseUid: bakayiseIdentity.uid,
     email,
     emailLowercase: email.toLowerCase(),
     displayName: cleanName,
@@ -297,7 +274,11 @@ export const completeBakayiseSignup = async ({ fullName, role, extraProfile = {}
     if (!functions) throw new Error('Firebase Functions are not configured. Tutor WhatsApp setup is temporarily unavailable.');
     await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: tutorWhatsAppNumber });
   }
-  return { user, profile: completedProfile };
+  // A signup handoff keeps the product UID unlinked until the product profile
+  // is successfully saved. Finalize the Central mapping now, without making
+  // an account-connection failure block the user's product access.
+  const bakayiseConnection = await autoConnectBakayiseIdentity({ user, force: true });
+  return { user, profile: completedProfile, bakayiseConnection };
 };
 
 export const updateStudentOnboarding = async ({ uid, previousYearMark }) => {
@@ -313,18 +294,6 @@ export const updateStudentOnboarding = async ({ uid, previousYearMark }) => {
 
   await updateDoc(doc(db, collections.users, uid), payload);
   return { uid, ...payload };
-};
-
-export const signInWithGoogle = async () => {
-  if (!auth) throw new Error('Firebase not configured. Please set up environment variables.');
-  const credential = await signInWithPopup(auth, provider);
-  const profile = await getUserProfile(credential.user.uid);
-  if (!profile) {
-    await signOut(auth);
-    throw new Error('This login has no Examify profile. Contact an administrator to restore the account link.');
-  }
-  const bakayiseConnection = autoConnectBakayiseIdentity({ user: credential.user });
-  return { user: credential.user, profile, bakayiseConnection };
 };
 
 export const completeManagedStudentInvite = async ({ token, email, password, displayName, marketingEmailOptIn = false }) => {
@@ -388,6 +357,7 @@ export const completeAccountSetup = async ({ uid, displayName, grade, province, 
     await httpsCallable(functions, 'saveTutorWhatsAppNumber')({ whatsappNumber: normalizedWhatsAppNumber });
   }
 
+  await updateBakayiseDisplayName(cleanName);
   await updateProfile(auth.currentUser, { displayName: cleanName });
   await updateDoc(doc(db, collections.users, uid), updates);
   return { uid, ...updates };
@@ -413,22 +383,21 @@ export const getUserProfile = async (uid) => {
 
 export const logout = async () => {
   if (!isFirebaseConfigured) return true;
+  cancelBakayiseSessionConnections();
   await signOut(auth);
   await signOutBakayiseAccount();
   return true;
 };
 
-export const updateUserProfileDetails = async ({ uid, displayName, grade, whatsappNumber, role, newPassword, restoreSubjectInstanceIds = [] }) => {
+export const updateUserProfileDetails = async ({ uid, displayName, grade, whatsappNumber, role, restoreSubjectInstanceIds = [] }) => {
 
   const normalizedWhatsAppNumber = whatsappNumber === undefined ? undefined : normalizeWhatsAppNumber(whatsappNumber);
   let gradeChangeResult = null;
 
   if (isFirebaseConfigured && auth?.currentUser) {
     if (displayName) {
+      await updateBakayiseDisplayName(displayName);
       await updateProfile(auth.currentUser, { displayName });
-    }
-    if (newPassword) {
-      await updatePassword(auth.currentUser, newPassword);
     }
     
     if (grade) {

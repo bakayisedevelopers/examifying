@@ -3,6 +3,7 @@ import { onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
 import { logger } from 'firebase-functions';
 import { admin, getDb } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { buildAssignments, getExerciseQuestionLinks, getExerciseTopicKeys, getExerciseTopicNames, normalizeExerciseTopicKey } from './peerMarkingAllocation.js';
 import { claimPeerMarkingAssignmentSlot } from './peerMarkingAssignmentStore.js';
 import {
@@ -341,7 +342,7 @@ export const completePeerMarkingAssignment = onCall({ cpu: 'gcf_gen1' }, async (
       db.collection('users').doc(reviewerId).get(),
     ]);
     actingAsParent = actorSnapshot.exists && actorSnapshot.data().role === 'parent'
-      && reviewerSnapshot.exists && reviewerSnapshot.data().parentId === uid;
+      && reviewerSnapshot.exists && isParentLinkedToStudent(reviewerSnapshot.data(), uid);
     if (!actingAsParent) throw new HttpsError('permission-denied', 'This work is assigned to another student.');
   }
   if (assignment.status !== 'assigned') throw new HttpsError('failed-precondition', 'This assignment is no longer available.');

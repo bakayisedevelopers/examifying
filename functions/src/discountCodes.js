@@ -4,6 +4,7 @@ import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { logger } from 'firebase-functions';
 import { admin, getDb } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { enqueueTaskOnce, stableTaskId } from './taskQueueUtils.js';
 import { getPaystackConfig } from './config.js';
 import { calculateSubscriptionQuote } from './subscriptionPricing.js';
@@ -50,7 +51,7 @@ const requireSubscriptionManager = async ({ db, payerId, studentId }) => {
   const payer = payerSnapshot.data();
   const student = studentSnapshot.data();
   const allowed = (payerId === studentId && payer.role === 'student')
-    || (payer.role === 'parent' && student.parentId === payerId);
+    || (payer.role === 'parent' && isParentLinkedToStudent(student, payerId));
   if (!allowed) throw new HttpsError('permission-denied', 'Only the student or their linked parent can use a discount code for this subscription.');
   return { payer, student };
 };

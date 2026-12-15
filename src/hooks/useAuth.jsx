@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, onIdTokenChanged } from 'firebase/auth';
 import { auth, isFirebaseConfigured } from '../firebase/config';
 import {
   getUserProfile,
@@ -7,25 +7,51 @@ import {
   completeManagedStudentInvite as redeemStudentInvite,
   loginWithEmail,
   logout,
-  registerWithGoogle as createGoogleAccount,
-  registerWithEmail,
-  signInWithGoogle,
   beginBakayiseSignIn,
   consumeBakayiseCallback,
   getBakayiseIdentity,
   completeBakayiseSignup,
+  signInWithGoogle,
   updateStudentOnboarding,
 } from '../services/authService';
 import { mockUsers } from '../data/mockData';
 import { getCachedStudentSubscriptionState, loadStudentSubscriptionState, setStudentSubscriptionState } from '../services/studentSubscriptionStateStore';
 import { reconcileProfileCompletion, updateProfileCompletionStatus } from '../services/profileOnboardingService';
 import { queryClient } from '../lib/queryClient';
-import { autoConnectBakayiseIdentity } from '../services/bakayiseAccountService';
+import {
+  autoConnectBakayiseIdentity,
+  centralAuth,
+  subscribeToBakayiseAccountProfile,
+} from '../services/bakayiseAccountService';
 
 const AuthContext = createContext(null);
 
+const mergeCentralAccountProfile = (profile, account) => {
+  if (!profile || !account) return profile;
+  const email = typeof account.email === 'string' && account.email ? account.email : profile.email;
+  const displayName = typeof account.displayName === 'string' && account.displayName
+    ? account.displayName : profile.displayName;
+  const photoURL = typeof account.photoURL === 'string' && account.photoURL
+    ? account.photoURL : profile.photoURL;
+  return {
+    ...profile,
+    displayName,
+    email,
+    emailLowercase: email?.toLowerCase?.() || profile.emailLowercase,
+    ...(photoURL ? { photoURL } : {}),
+  };
+};
+
 export const AuthProvider = ({ children }) => {
-  const [state, setState] = useState({ user: null, profile: null, loading: true, error: null, bakayiseIdentity: null });
+  const [state, setState] = useState({
+    user: null,
+    profile: null,
+    loading: true,
+    error: null,
+    bakayiseIdentity: null,
+    centralUid: null,
+    centralProfile: null,
+  });
   const lastAuthUid = useRef(null);
 
   const resolveOnboardingProfile = async (profile) => {
@@ -49,17 +75,53 @@ export const AuthProvider = ({ children }) => {
 
   const refreshProfile = async (uid, userOverride = null) => {
     const profile = await getUserProfile(uid);
-    setState((current) => ({ ...current, user: userOverride ?? current.user, profile, loading: false, error: null }));
-    return profile;
+    let merged = profile;
+    setState((current) => {
+      merged = current.centralProfile && current.centralUid === current.bakayiseIdentity?.uid
+        ? mergeCentralAccountProfile(profile, current.centralProfile) : profile;
+      return { ...current, user: userOverride ?? current.user, profile: merged, loading: false, error: null };
+    });
+    return merged;
   };
 
   useEffect(() => {
+    if (!centralAuth) return undefined;
+    let unsubscribeProfile = () => {};
+    const unsubscribeAuth = onAuthStateChanged(centralAuth, (centralUser) => {
+      unsubscribeProfile();
+      unsubscribeProfile = () => {};
+      if (!centralUser) {
+        setState((current) => ({ ...current, centralUid: null, centralProfile: null }));
+        return;
+      }
+      setState((current) => ({ ...current, centralUid: centralUser.uid }));
+      unsubscribeProfile = subscribeToBakayiseAccountProfile(centralUser.uid, (account) => {
+        setState((current) => {
+          const centralIdentityMatches = current.bakayiseIdentity?.uid === centralUser.uid;
+          return {
+            ...current,
+            centralUid: centralUser.uid,
+            centralProfile: account,
+            ...(centralIdentityMatches && current.profile
+              ? { profile: mergeCentralAccountProfile(current.profile, account) }
+              : {}),
+          };
+        });
+      }, () => {});
+    });
+    return () => {
+      unsubscribeAuth();
+      unsubscribeProfile();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!isFirebaseConfigured) {
-      setState({ user: null, profile: null, loading: false, error: null });
+      setState({ user: null, profile: null, loading: false, error: null, bakayiseIdentity: null, centralUid: null, centralProfile: null });
       return undefined;
     }
 
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+    const unsubscribe = onIdTokenChanged(auth, async (firebaseUser) => {
       const nextUid = firebaseUser?.uid ?? null;
       if (lastAuthUid.current !== nextUid) queryClient.clear();
       lastAuthUid.current = nextUid;
@@ -70,17 +132,40 @@ export const AuthProvider = ({ children }) => {
       }
 
       try {
-        const [profile, bakayiseIdentity] = await Promise.all([
-          getUserProfile(firebaseUser.uid),
-          getBakayiseIdentity(firebaseUser).catch(() => null),
+        const activeUser = auth.currentUser?.uid === firebaseUser.uid ? auth.currentUser : firebaseUser;
+        let [profile, bakayiseIdentity] = await Promise.all([
+          getUserProfile(activeUser.uid),
+          getBakayiseIdentity(activeUser).catch(() => null),
         ]);
-        const resolvedProfile = await resolveOnboardingProfile(profile);
-        if (resolvedProfile) autoConnectBakayiseIdentity({ user: firebaseUser });
-        setState((current) => {
-          if (!resolvedProfile && current.user?.uid === firebaseUser.uid && current.profile?.uid === firebaseUser.uid) {
-            return { ...current, user: firebaseUser, bakayiseIdentity, loading: false, error: null };
+        // A broker may mint a temporary same-UID session while a new user
+        // completes product onboarding. Do not write the product mapping
+        // until that product profile exists. Legacy profiles are already
+        // present, so their same-UID recovery can still connect here.
+        if (profile) {
+          const connection = await autoConnectBakayiseIdentity({ user: activeUser });
+          if (connection?.connected && auth.currentUser?.uid === activeUser.uid) {
+            const refreshedUser = auth.currentUser;
+            [profile, bakayiseIdentity] = await Promise.all([
+              getUserProfile(activeUser.uid),
+              getBakayiseIdentity(refreshedUser).catch(() => null),
+            ]);
           }
-          return { ...current, user: firebaseUser, profile: resolvedProfile, bakayiseIdentity, loading: false, error: null };
+        }
+        const resolvedProfile = await resolveOnboardingProfile(profile);
+        if (auth.currentUser?.uid !== activeUser.uid) return;
+        setState((current) => {
+          if (!resolvedProfile && current.user?.uid === activeUser.uid && current.profile?.uid === activeUser.uid) {
+            return { ...current, user: activeUser, bakayiseIdentity, loading: false, error: null };
+          }
+          const centralProfile = current.centralUid === bakayiseIdentity?.uid ? current.centralProfile : null;
+          return {
+            ...current,
+            user: activeUser,
+            profile: centralProfile ? mergeCentralAccountProfile(resolvedProfile, centralProfile) : resolvedProfile,
+            bakayiseIdentity,
+            loading: false,
+            error: null,
+          };
         });
         if (resolvedProfile?.role === 'student' && !getCachedStudentSubscriptionState(resolvedProfile.uid)) {
           void loadStudentSubscriptionState(resolvedProfile, { maxAgeMs: 30_000 });
@@ -101,22 +186,44 @@ export const AuthProvider = ({ children }) => {
       const result = await loginWithEmail(payload);
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
+      const bakayiseIdentity = await getBakayiseIdentity(result.user).catch(() => null);
+      setState((current) => {
+        const linkedCentralProfile = bakayiseIdentity && current.centralUid === bakayiseIdentity.uid ? current.centralProfile : null;
+        return {
+          ...current,
+          user: result.user,
+          profile: linkedCentralProfile ? mergeCentralAccountProfile(resolvedProfile, linkedCentralProfile) : resolvedProfile,
+          bakayiseIdentity,
+          centralProfile: linkedCentralProfile,
+          loading: false,
+          error: null,
+        };
+      });
       return { ...result, profile: resolvedProfile };
     },
-    register: async (payload) => {
-      const result = await registerWithEmail(payload);
+    loginWithGoogle: async (options) => {
+      const result = await signInWithGoogle(options);
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
+      const bakayiseIdentity = await getBakayiseIdentity(result.user).catch(() => null);
+      setState((current) => {
+        const linkedCentralProfile = bakayiseIdentity && current.centralUid === bakayiseIdentity.uid ? current.centralProfile : null;
+        return {
+          ...current,
+          user: result.user,
+          profile: linkedCentralProfile ? mergeCentralAccountProfile(resolvedProfile, linkedCentralProfile) : resolvedProfile,
+          bakayiseIdentity,
+          centralProfile: linkedCentralProfile,
+          loading: false,
+          error: null,
+        };
+      });
       return { ...result, profile: resolvedProfile };
     },
-    registerWithGoogle: async (payload) => {
-      const result = await createGoogleAccount(payload);
+    logout: async () => {
+      await logout();
       queryClient.clear();
-      const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
-      return { ...result, profile: resolvedProfile };
+      setState({ user: null, profile: null, loading: false, error: null, bakayiseIdentity: null, centralUid: null, centralProfile: null });
     },
     beginBakayiseSignIn,
     completeBakayiseCallback: async () => {
@@ -126,8 +233,10 @@ export const AuthProvider = ({ children }) => {
       setState((current) => ({
         ...current,
         user: result.user,
-        profile: resolvedProfile,
+        profile: result.centralProfile ? mergeCentralAccountProfile(resolvedProfile, result.centralProfile) : resolvedProfile,
         bakayiseIdentity: result.bakayiseIdentity,
+        centralUid: result.bakayiseIdentity?.uid || null,
+        centralProfile: result.centralProfile || null,
         loading: false,
         error: null,
       }));
@@ -137,21 +246,34 @@ export const AuthProvider = ({ children }) => {
       const result = await completeBakayiseSignup(payload);
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState((current) => ({ ...current, user: result.user, profile: resolvedProfile, loading: false, error: null }));
+      setState((current) => ({
+        ...current,
+        user: result.user,
+        profile: current.centralProfile && current.centralUid === current.bakayiseIdentity?.uid
+          ? mergeCentralAccountProfile(resolvedProfile, current.centralProfile) : resolvedProfile,
+        loading: false,
+        error: null,
+      }));
       return { ...result, profile: resolvedProfile };
     },
     completeManagedStudentInvite: async (payload) => {
       const result = await redeemStudentInvite(payload);
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
+      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null, bakayiseIdentity: null, centralUid: null, centralProfile: null });
       return { ...result, profile: resolvedProfile };
     },
     completeAccountSetup: async (payload) => {
       const result = await saveAccountSetup(payload);
       const profile = await getUserProfile(result.uid);
       const resolvedProfile = await resolveOnboardingProfile(profile);
-      setState((current) => ({ ...current, profile: resolvedProfile, loading: false, error: null }));
+      setState((current) => ({
+        ...current,
+        profile: current.centralProfile && current.centralUid === current.bakayiseIdentity?.uid
+          ? mergeCentralAccountProfile(resolvedProfile, current.centralProfile) : resolvedProfile,
+        loading: false,
+        error: null,
+      }));
       return resolvedProfile;
     },
     updateStudentOnboarding: async (payload) => {
@@ -191,20 +313,8 @@ export const AuthProvider = ({ children }) => {
       if (!mockUser) throw new Error('Unknown demo account');
       queryClient.clear();
       const resolvedProfile = await resolveOnboardingProfile(mockUser);
-      setState({ user: mockUser, profile: resolvedProfile, loading: false, error: null });
+      setState({ user: mockUser, profile: resolvedProfile, loading: false, error: null, bakayiseIdentity: null, centralUid: null, centralProfile: null });
       return resolvedProfile;
-    },
-    loginWithGoogle: async () => {
-      const result = await signInWithGoogle();
-      queryClient.clear();
-      const resolvedProfile = await resolveOnboardingProfile(result.profile);
-      setState({ user: result.user, profile: resolvedProfile, loading: false, error: null });
-      return { ...result, profile: resolvedProfile };
-    },
-    logout: async () => {
-      await logout();
-      queryClient.clear();
-      setState({ user: null, profile: null, loading: false, error: null });
     },
   }), [state]);
 

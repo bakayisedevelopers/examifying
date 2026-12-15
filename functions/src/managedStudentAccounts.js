@@ -1,6 +1,7 @@
 import { randomBytes, createHash, randomUUID } from 'node:crypto';
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { admin, getDb } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { isManagedStudentInviteProfileEligible } from './managedStudentAccountsCore.js';
 
 const inviteCollection = (db, studentId) => db.collection('users').doc(studentId)
@@ -76,6 +77,7 @@ export const createManagedStudentProfile = onCall({ cpu: 'gcf_gen1' }, async (re
     school,
     whatsappNumber,
     parentId,
+    parentIds: [parentId],
     isManagedStudent: true,
     authUserExists: false,
     profileCompletionStatus: 'unpaid_incomplete',
@@ -101,7 +103,7 @@ export const createManagedStudentInvite = onCall({ cpu: 'gcf_gen1' }, async (req
   ]);
   const student = studentSnapshot.data();
   if (!parentSnapshot.exists || parentSnapshot.data()?.role !== 'parent'
-    || !studentSnapshot.exists || student?.role !== 'student' || student?.parentId !== parentId) {
+    || !studentSnapshot.exists || student?.role !== 'student' || !isParentLinkedToStudent(student, parentId)) {
     throw new HttpsError('permission-denied', 'This student is not linked to your parent account.');
   }
   if (student.authUserExists === true) throw new HttpsError('failed-precondition', 'This student already has a sign-in account.');

@@ -249,11 +249,14 @@ const getTutorAdminDetails = async (db, userId, profile, metrics) => {
 };
 
 const getParentAdminDetails = async (db, userId, metrics) => {
-  const studentsSnapshot = await recordRead(metrics, () => db.collection('users')
-    .where('parentId', '==', userId)
-    .where('role', '==', 'student')
-    .get());
-  const students = studentsSnapshot.docs.map((document) => {
+  const [legacySnapshot, sharedSnapshot] = await Promise.all([
+    recordRead(metrics, () => db.collection('users').where('parentId', '==', userId).get()),
+    recordRead(metrics, () => db.collection('users').where('parentIds', 'array-contains', userId).get()),
+  ]);
+  const studentsSnapshot = new Map([...legacySnapshot.docs, ...sharedSnapshot.docs]
+    .filter((document) => document.data()?.role === 'student')
+    .map((document) => [document.id, document]));
+  const students = [...studentsSnapshot.values()].map((document) => {
     const student = document.data();
     return {
       id: document.id,

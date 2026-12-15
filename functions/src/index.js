@@ -59,9 +59,12 @@ export {
   getAssignedTutorProfile,
   updateStudentSubjects,
   assignStudentToParent,
+  createParentStudentLinkInvite,
+  unlinkStudentFromParent,
   changeStudentGrade,
   getStudentSubjectHistoryOptions,
 } from './assignmentHistory.js';
+export { listTutorDashboardStudentContexts } from './tutorDashboard.js';
 
 export {
   createPlannedLessonSession,
@@ -131,6 +134,10 @@ export {
 } from './aiMarking.js';
 
 export { deleteStudentTopics } from './topicManagement.js';
+export {
+  syncBakayiseIdentityClaims,
+  hasExistingExamifyingProfileForBakayiseIdentity,
+} from './bakayiseIdentity.js';
 
 export {
   getCompletedPeerMarkingWorkForTutor,

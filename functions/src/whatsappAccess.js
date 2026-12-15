@@ -1,5 +1,6 @@
 import { HttpsError, onCall } from 'firebase-functions/v2/https';
 import { admin, getDb } from './admin.js';
+import { isParentLinkedToStudent } from './parentStudentAccess.js';
 import { getTutorSubjectsAutoGrantedByMarks, normalizeSupportedSubject } from './subjects.js';
 
 const getUid = (request) => {
@@ -145,7 +146,7 @@ export const getAuthorizedLessonWhatsAppAccess = onCall({ cpu: 'gcf_gen1' }, asy
   const actor = actorSnapshot.exists ? actorSnapshot.data() : null;
   const student = studentSnapshot.exists ? studentSnapshot.data() : null;
   const isStudent = uid === studentId && actor?.role === 'student';
-  const isLinkedParent = actor?.role === 'parent' && student?.parentId === uid;
+  const isLinkedParent = actor?.role === 'parent' && isParentLinkedToStudent(student, uid);
   if (!isStudent && !isLinkedParent) throw new HttpsError('permission-denied', 'Only the student or their linked parent can open this lesson access.');
   const episode = episodeSnapshot.exists ? episodeSnapshot.data() : null;
   if (student?.role !== 'student' || !episode || episode.status !== 'active' || episode.studentId !== studentId) {

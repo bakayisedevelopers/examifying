@@ -10,10 +10,12 @@ import { SubscriptionLifecyclePanel } from '../../components/billing/Subscriptio
 import { AuthorizationChargeDisclosure } from '../../components/billing/AuthorizationChargeDisclosure';
 import { 
   assignStudentToParent, 
+  createParentStudentLinkInvite,
   getStudentsForParent, 
   getParentStudentSummary,
   createManagedStudentProfileForParent,
-  updateStudentProfileByParent 
+  updateStudentProfileByParent,
+  unlinkStudentFromParent,
 } from '../../services/firestoreService';
 import { cancelSubscriptionPaymentCheckout, getParentSavedPaymentMethods, initializeFamilySubscriptionCheckout, initializeSubscriptionPayment, verifySubscriptionPayment } from '../../services/paymentsService';
 import { Users, Link as LinkIcon, AlertCircle, Edit, Check, X, Calendar, Activity, Plus, CreditCard } from 'lucide-react';
@@ -95,6 +97,7 @@ export const ParentDashboardPage = () => {
   const [pendingCheckout, setPendingCheckout] = useState(null);
   const [isCancellingAuthorizationCheckout, setIsCancellingAuthorizationCheckout] = useState(false);
   const [inviteBusyStudentId, setInviteBusyStudentId] = useState('');
+  const [parentLinkBusyStudentId, setParentLinkBusyStudentId] = useState('');
   const [parentCardCheckout, setParentCardCheckout] = useState(null);
   
   const lastVerifiedReferenceRef = useRef(null);
@@ -330,6 +333,49 @@ export const ParentDashboardPage = () => {
       setStatus(err.message || 'Failed to link student.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCreateParentLinkInvite = async (student) => {
+    setParentLinkBusyStudentId(student.uid);
+    setStatus('');
+    try {
+      const invitation = await createParentStudentLinkInvite(student.uid);
+      const code = invitation.code;
+      let copied = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(code);
+          copied = true;
+        } catch {
+          copied = false;
+        }
+      }
+      if (!copied) window.prompt('Share this one-time parent link code:', code);
+      setStatus(`Parent link code ${copied ? 'copied' : 'created'}. The other parent can enter it above within ${invitation.expiresInDays} days.`);
+    } catch (error) {
+      setStatus(error?.message || 'Could not create a parent link code.');
+    } finally {
+      setParentLinkBusyStudentId('');
+    }
+  };
+
+  const handleUnlinkStudent = async (student) => {
+    const studentName = student.displayName || student.email || 'this student';
+    if (!window.confirm(`Unlink ${studentName} from your parent account? Their profile and learning data will remain, and other linked parents will keep access.`)) return;
+    setParentLinkBusyStudentId(student.uid);
+    setStatus('');
+    try {
+      const result = await unlinkStudentFromParent(student.uid);
+      await loadStudents();
+      setGroupStudentIds((current) => current.filter((id) => id !== student.uid));
+      setStatus(result.remainingParentCount
+        ? `${studentName} was unlinked from your account. ${result.remainingParentCount} other parent${result.remainingParentCount === 1 ? '' : 's'} remain linked.`
+        : `${studentName} was unlinked from your account. Their profile and learning data remain in Examifying.`);
+    } catch (error) {
+      setStatus(error?.message || 'Could not unlink this student.');
+    } finally {
+      setParentLinkBusyStudentId('');
     }
   };
 
@@ -634,14 +680,15 @@ export const ParentDashboardPage = () => {
       
       <div className="panel p-6 mb-8 flex flex-col md:flex-row gap-4 items-end">
         <div className="flex-1 w-full">
-          <label className="label block mb-2">Student Email</label>
+          <label className="label block mb-2">Student email, account ID, or parent link code</label>
           <input 
             type="text" 
             className="input w-full" 
-            placeholder="e.g. ayanda@example.com"
+            placeholder="Email, Examifying ID, or PLINK_ code"
             value={studentIdInput}
             onChange={(e) => setStudentIdInput(e.target.value)}
           />
+          <p className="mt-2 text-xs text-slate-500">Use a student email or ID for an unlinked student. To share a child with another parent, enter the one-time code provided by a linked parent.</p>
         </div>
         <button 
           className="btn-primary whitespace-nowrap px-6 py-2 flex items-center gap-2 h-[42px]" 
@@ -754,6 +801,10 @@ export const ParentDashboardPage = () => {
               </div>
 
               <div className="p-6 flex-1 flex flex-col">
+                {(() => {
+                  const parentCount = Math.max(1, Array.isArray(student.parentIds) ? student.parentIds.length : (student.parentId ? 1 : 0));
+                  return parentCount > 1 ? <p className="mb-4 text-xs text-slate-500">Linked to {parentCount} parent accounts.</p> : null;
+                })()}
                 {editingStudentId === student.uid ? (
                   <EditDetailsForm 
                     student={student} 
@@ -792,6 +843,12 @@ export const ParentDashboardPage = () => {
 
                 <div className="mt-auto pt-4 border-t border-slate-100">
                   <Link to={`/parent/kids/${student.uid}`} className="btn-secondary mb-4 inline-flex w-full items-center justify-center">Open student workspace</Link>
+                  <button type="button" className="mb-3 inline-flex w-full items-center justify-center rounded-lg border border-sky-300/30 px-3 py-2 text-sm font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-60" onClick={() => void handleCreateParentLinkInvite(student)} disabled={parentLinkBusyStudentId === student.uid || loading}>
+                    {parentLinkBusyStudentId === student.uid ? 'Preparing…' : 'Invite another parent'}
+                  </button>
+                  <button type="button" className="mb-4 inline-flex w-full items-center justify-center rounded-lg border border-rose-300/40 px-3 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-60" onClick={() => void handleUnlinkStudent(student)} disabled={parentLinkBusyStudentId === student.uid || loading}>
+                    Unlink from my account
+                  </button>
                   {student.isManagedStudent === true && student.authUserExists !== true ? <button type="button" className="mb-4 inline-flex w-full items-center justify-center rounded-lg border border-lime-300/30 px-3 py-2 text-sm font-semibold text-lime-200 hover:bg-lime-300/10" onClick={() => void handleShareStudentInvite(student)} disabled={inviteBusyStudentId === student.uid}>
                     {inviteBusyStudentId === student.uid ? 'Creating link…' : 'Share student account setup link'}
                   </button> : null}

@@ -45,7 +45,6 @@ const getDestination = (profile, search) => {
 export const BakayiseCallbackPage = () => {
   const navigate = useNavigate();
   const { completeBakayiseCallback, logout } = useAuth();
-  const [message, setMessage] = useState('Completing secure account access…');
   const [error, setError] = useState('');
   const [otherPortal, setOtherPortal] = useState(null);
   const task = useRef(null);
@@ -66,7 +65,6 @@ export const BakayiseCallbackPage = () => {
           const profilePortal = getPortalForProfile(result.profile);
           await logout();
           setOtherPortal(profilePortal);
-          setMessage('');
           setError(profilePortal
             ? `This Bakayise identity is linked to the ${getPortalConfig(profilePortal).label.toLowerCase()} Examifying site. Your account was not changed.`
             : 'This Bakayise identity is linked to an unsupported Examifying profile. Contact Examifying support.');
@@ -86,7 +84,6 @@ export const BakayiseCallbackPage = () => {
 
       if (portal === 'admin') {
         await logout();
-        setMessage('');
         setError('This Bakayise identity has no Examifying administrator profile. Administrator access is managed by the platform owner.');
         return;
       }
@@ -97,7 +94,6 @@ export const BakayiseCallbackPage = () => {
       search.set('role', selectedRole);
       navigate(`/signup?${search.toString()}`, { replace: true });
     }).catch((cause) => {
-      setMessage('');
       const errorMessage = cause?.message || 'Account access could not be completed. Return to Examifying and try again.';
       if (errorMessage.toLowerCase().includes('not connected to an existing account for this product')) {
         navigate('/login?linkExisting=1', { replace: true });
@@ -111,7 +107,7 @@ export const BakayiseCallbackPage = () => {
     <main className="mx-auto flex min-h-screen max-w-xl items-center justify-center px-4 py-12">
       <section className="panel w-full space-y-5 border border-slate-800 bg-slate-900/90 p-8 text-center shadow-2xl">
         <Logo className="mx-auto" />
-        {message ? <p role="status" className="text-sm text-slate-300">{message}</p> : null}
+        <h1 role={error ? 'alert' : 'status'} className="text-xl font-bold text-white">{error ? 'Sign-in issue' : 'Signing in'}</h1>
         {error ? <p role="alert" className="text-sm text-rose-300">{error}</p> : null}
         {otherPortal ? <a className="btn-secondary inline-block" href={`${getPortalSiteUrl(otherPortal)}/login`}>Open the {getPortalConfig(otherPortal).label.toLowerCase()} site</a> : null}
         {error && !otherPortal ? <a className="btn-secondary inline-block" href="/login">Return to Examifying sign-in</a> : null}

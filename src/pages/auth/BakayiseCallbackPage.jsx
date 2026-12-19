@@ -42,6 +42,15 @@ const getDestination = (profile, search) => {
   return getPortalForProfile(profile) === 'teacher' ? '/teacher' : `/${profile.role}`;
 };
 
+const getSafeReturnPath = (returnTo) => {
+  try {
+    const target = new URL(returnTo || '/', window.location.origin);
+    return target.origin === window.location.origin ? `${target.pathname}${target.search}${target.hash}` : '';
+  } catch {
+    return '';
+  }
+};
+
 export const BakayiseCallbackPage = () => {
   const navigate = useNavigate();
   const { completeBakayiseCallback, logout } = useAuth();
@@ -70,7 +79,12 @@ export const BakayiseCallbackPage = () => {
             : 'This Bakayise identity is linked to an unsupported Examifying profile. Contact Examifying support.');
           return;
         }
-        navigate(getDestination(result.profile, getReturnSearch(result.intent?.returnTo)), { replace: true });
+        const savedPath = result.intent?.switchAccount ? getSafeReturnPath(result.intent?.returnTo) : '';
+        const currentPortalPath = `/${getPortalForProfile(result.profile)}`;
+        const canRestorePath = savedPath && (savedPath === currentPortalPath || savedPath.startsWith(`${currentPortalPath}/`))
+          && result.profile.accountSetupStatus !== 'required'
+          && !['unpaid_incomplete', 'paid_incomplete', 'incomplete'].includes(result.profile.profileCompletionStatus);
+        navigate(canRestorePath ? savedPath : getDestination(result.profile, getReturnSearch(result.intent?.returnTo)), { replace: true });
         return;
       }
 

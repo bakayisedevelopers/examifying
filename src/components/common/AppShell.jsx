@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
-import { Link, NavLink, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, BookOpen, CreditCard, LogOut, Users, Menu, X, ChevronLeft, GraduationCap, Tag, ListChecks } from 'lucide-react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, BookOpen, CreditCard, LogOut, Users, Menu, X, ChevronLeft, GraduationCap, Tag, ListChecks, LoaderCircle } from 'lucide-react';
 import { Logo } from './Logo';
 import { SiteFooter } from './SiteFooter';
 import { ROLES } from '../../lib/constants';
@@ -57,13 +57,16 @@ const getNavigationForRole = (role, isTeacher) => {
 
 export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobileHeaderContent, children }) => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [switchAccountError, setSwitchAccountError] = useState('');
   const { role, isTeacher } = useEffectiveRole();
   const parentWorkspace = useParentStudentWorkspace();
   const isParentWorkspace = Boolean(parentWorkspace?.studentProfile?.uid);
   const effectiveRole = isParentWorkspace
     ? ROLES.PARENT
     : propRole === 'teacher' || isTeacher ? 'teacher' : (propRole || role);
-  const { profile, user: authUser } = useAuth();
+  const { profile, user: authUser, bakayiseIdentity, beginBakayiseSignIn } = useAuth();
   const account = useMemo(() => ({ ...(authUser ?? {}), ...(profile ?? {}), ...(user ?? {}) }), [authUser, profile, user]);
   const subscriptionState = useStudentSubscriptionState(effectiveRole === ROLES.STUDENT ? account : null);
   const { runOperation } = useOperationStatus();
@@ -110,6 +113,32 @@ export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobi
     ? (subscriptionState?.subscriptionPlanName || 'Student')
     : ({ teacher: 'Teacher', tutor: 'Tutor', admin: 'Admin', parent: 'Parent' }[effectiveRole] || 'Account');
   const navigate = useNavigate();
+  const location = useLocation();
+  const centralAccount = bakayiseIdentity || account;
+  const switchAccount = () => {
+    setSwitchingAccount(true);
+    setSwitchAccountError('');
+    try {
+      beginBakayiseSignIn({ role: effectiveRole, returnTo: `${location.pathname}${location.search}${location.hash}`, intent: 'signin', switchAccount: true });
+    } catch (error) {
+      setSwitchingAccount(false);
+      setSwitchAccountError(error?.message || 'Could not open the Bakayise account chooser.');
+    }
+  };
+  const accountMenu = (
+    <div className="relative">
+      <button type="button" onClick={() => setAccountMenuOpen((value) => !value)} aria-expanded={accountMenuOpen} aria-label="Open account menu" className="grid h-10 w-10 place-items-center overflow-hidden rounded-full border-2 border-lime-400/50 bg-slate-900 text-sm font-bold text-lime-200 shadow-sm hover:border-lime-300">
+        {centralAccount.photoURL || centralAccount.photoUrl ? <img src={centralAccount.photoURL || centralAccount.photoUrl} alt="" className="h-full w-full object-cover" /> : initials}
+      </button>
+      {accountMenuOpen && <div className="absolute right-0 top-full z-[60] mt-2 w-72 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-700 bg-slate-900 p-3 text-slate-100 shadow-2xl">
+        <div className="border-b border-slate-800 px-2 pb-3"><p className="truncate text-sm font-semibold">{centralAccount.displayName || centralAccount.email || displayName}</p><p className="truncate text-xs text-slate-400">{centralAccount.email || email}</p><p className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-lime-300">Bakayise account · {identityLabel}</p></div>
+        <button type="button" onClick={switchAccount} disabled={switchingAccount} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-lime-300 px-3 py-2.5 text-xs font-bold text-slate-950 hover:bg-lime-200 disabled:opacity-70">{switchingAccount ? <LoaderCircle className="h-4 w-4 animate-spin" /> : null}Switch account</button>
+        {switchAccountError ? <p role="alert" className="mt-2 text-xs leading-5 text-rose-300">{switchAccountError}</p> : null}
+        <Link to={profilePath} onClick={() => setAccountMenuOpen(false)} className="mt-2 block rounded-xl px-3 py-2 text-center text-xs font-semibold text-slate-300 hover:bg-slate-800">Profile and {effectiveRole === ROLES.STUDENT ? `${identityLabel} plan` : 'account settings'}</Link>
+        <a href="https://bakayise.com/account" target="_blank" rel="noreferrer" className="mt-1 block rounded-xl px-3 py-2 text-center text-xs font-semibold text-slate-400 hover:bg-slate-800">Manage Bakayise account</a>
+      </div>}
+    </div>
+  );
   const renderNavigationLink = ({ to, label, icon: Icon }) => (
     <NavLink
       key={to}
@@ -153,7 +182,7 @@ export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobi
       <div className="mx-auto flex h-[100dvh] max-h-[100dvh] max-w-7xl flex-col gap-4 px-4 py-4 lg:grid lg:h-screen lg:max-h-none lg:grid-cols-[260px_1fr] lg:gap-6 lg:px-6">
         
         {/* Mobile Header */}
-        <div className="z-30 grid flex-none grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center gap-2 border-0 bg-transparent p-0 shadow-none backdrop-blur-none lg:hidden">
+        <div className="z-30 grid flex-none grid-cols-[2.75rem_minmax(0,1fr)_auto] items-center gap-2 border-0 bg-transparent p-0 shadow-none backdrop-blur-none lg:hidden">
           <button
             type="button"
             onClick={handleBack}
@@ -171,14 +200,7 @@ export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobi
               </h1>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setIsMobileMenuOpen(true)}
-            className="grid h-11 w-11 place-items-center rounded-full border border-slate-700/80 bg-slate-950 text-lime-300 shadow-[0_3px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] transition hover:border-lime-400/60 hover:bg-slate-900 hover:text-lime-200 active:scale-95"
-            aria-label="Open navigation"
-          >
-            <Menu className="h-6 w-6" />
-          </button>
+          <div className="relative flex items-center gap-1">{accountMenu}<button type="button" onClick={() => setIsMobileMenuOpen(true)} className="grid h-11 w-11 place-items-center rounded-full border border-slate-700/80 bg-slate-950 text-lime-300 shadow-[0_3px_14px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.06)] transition hover:border-lime-400/60 hover:bg-slate-900 hover:text-lime-200 active:scale-95" aria-label="Open navigation"><Menu className="h-6 w-6" /></button></div>
         </div>
 
         {/* Mobile Drawer Backdrop */}
@@ -256,6 +278,7 @@ export const AppShell = ({ title, subtitle, role: propRole, user, onLogout, mobi
               <h1 className="mt-2 text-3xl font-bold tracking-tight text-white">{title}</h1>
               <p className="mt-2 max-w-3xl text-sm text-slate-400">{subtitle}</p>
             </div>
+            {accountMenu}
           </header>
           {children}
           <SiteFooter compact />

@@ -44,18 +44,21 @@ const createRandomState = () => {
   return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
 };
 
-export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin', migration = false } = {}) => {
+export const beginBakayiseSignIn = ({ role = '', returnTo = '', intent = 'signin', migration = false, switchAccount = false } = {}) => {
   if (!auth) throw new Error('Examifying Firebase is not configured. Please contact the Examifying administrator.');
   if (!isBakayiseBrokerConfigured) throw new Error('Shared account access is not configured for this Examifying build. Set the public VITE_BAKAYISE_FIREBASE_* values.');
   const state = createRandomState();
   const flowIntent = intent === 'signup' ? 'signup' : 'signin';
-  sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo, intent: flowIntent, createdAt: Date.now() }));
+  const safeReturnTo = new URL(returnTo || '/', window.location.origin);
+  if (safeReturnTo.origin !== window.location.origin) throw new Error('The account switch must return to this Examifying site.');
+  sessionStorage.setItem(BAKAYISE_CALLBACK_STATE_KEY, JSON.stringify({ state, role, returnTo: `${safeReturnTo.pathname}${safeReturnTo.search}${safeReturnTo.hash}`, intent: flowIntent, switchAccount: Boolean(switchAccount && !migration), createdAt: Date.now() }));
   const accountUrl = new URL(BAKAYISE_ACCOUNT_URL);
   accountUrl.searchParams.set('product', BAKAYISE_PRODUCT_ID);
   accountUrl.searchParams.set('state', state);
   accountUrl.searchParams.set('origin', window.location.origin);
   accountUrl.searchParams.set('intent', flowIntent);
   if (migration) accountUrl.searchParams.set('migration', '1');
+  if (switchAccount && !migration) accountUrl.searchParams.set('switchAccount', '1');
   window.location.assign(accountUrl.toString());
 };
 
@@ -86,7 +89,7 @@ export const consumeBakayiseCallback = async () => {
   if (!stateMatches) throw new Error('The account handoff could not be verified. Start again from Examifying.');
   if (!code) throw new Error('The shared account handoff did not return a code. Start again from Examifying.');
 
-  const existingProductIdToken = auth.currentUser ? await auth.currentUser.getIdToken(true) : '';
+  const existingProductIdToken = auth.currentUser && pending.switchAccount !== true ? await auth.currentUser.getIdToken(true) : '';
   const exchangeResult = await exchangeProductSignIn(code, existingProductIdToken);
   if (exchangeResult?.linkRequired === true) {
     if (!centralAuth || typeof exchangeResult?.centralCustomToken !== 'string'
